@@ -32,6 +32,10 @@ class Settings(BaseSettings):
 
     # Required PostgreSQL DSN (normalized to psycopg v3 driver)
     DATABASE_URL: str
+    DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)
+    DB_HEALTH_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
 
     # Security secrets (enforced as non-placeholder in production)
     SECRET_KEY: SecretStr | None = None
