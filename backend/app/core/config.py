@@ -1,0 +1,119 @@
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlparse
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+
+_PLACEHOLDER_PREFIXES = ("replace-with-", "change-me-", "your-")
+
+
+class Settings(BaseSettings):
+    """Application settings validated from environment variables and .env files."""
+
+    model_config = SettingsConfigDict(
+        env_file=(REPO_ROOT / ".env", BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    APP_NAME: str = "ContextVault API"
+    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
+    DEBUG: bool = False
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:3000"]
+    )
+
+    # Required PostgreSQL DSN (normalized to psycopg v3 driver)
+    DATABASE_URL: str
+
+    # Security secrets (enforced as non-placeholder in production)
+    SECRET_KEY: SecretStr | None = None
+    JWT_SECRET_KEY: SecretStr | None = None
+
+    # MVP embedding configuration (ADR-002 / ADR-003 / ADR-006)
+    EMBEDDING_PROVIDER: str = "openai"
+    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    EMBEDDING_MODEL_VERSION: str = "1"
+    EMBEDDING_DIMENSIONS: int = Field(default=1536, ge=1, le=2000)
+    EMBEDDING_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
+    EMBEDDING_READ_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=120.0)
+    EMBEDDING_API_KEY: SecretStr | None = None
+
+    # Optional / deferred
+    REDIS_URL: str | None = None
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        raw = value.strip()
+        if not raw:
+            raise ValueError("DATABASE_URL cannot be empty")
+
+        parsed = urlparse(raw)
+        if parsed.scheme in {"postgres", "postgresql"}:
+            # SQLAlchemy defaults `postgresql://` to psycopg2; force installed psycopg3 driver.
+            _, rest = raw.split("://", 1)
+            raw = f"postgresql+psycopg://{rest}"
+            parsed = urlparse(raw)
+        elif parsed.scheme != "postgresql+psycopg":
+            raise ValueError(
+                "DATABASE_URL must use a PostgreSQL scheme (postgresql+psycopg:// or postgresql://)"
+            )
+
+        if not parsed.hostname or not parsed.path or parsed.path == "/":
+            raise ValueError("DATABASE_URL must include a host and database name")
+
+        return raw
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: object) -> list[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                loaded = json.loads(stripped)
+                if not isinstance(loaded, list):
+                    raise ValueError("CORS_ORIGINS JSON value must be a list")
+                return [str(item).strip() for item in loaded if str(item).strip()]
+            return [origin.strip() for origin in stripped.split(",") if origin.strip()]
+        raise ValueError("CORS_ORIGINS must be a list or comma-separated string")
+
+    @model_validator(mode="after")
+    def validate_production_constraints(self) -> "Settings":
+        if self.ENVIRONMENT != "production":
+            return self
+
+        if self.DEBUG:
+            raise ValueError("DEBUG must be false in production")
+
+        if "*" in self.CORS_ORIGINS:
+            raise ValueError("Wildcard '*' is not allowed in CORS_ORIGINS in production")
+
+        for field_name in ("SECRET_KEY", "JWT_SECRET_KEY"):
+            secret = getattr(self, field_name)
+            if secret is None:
+                raise ValueError(f"{field_name} must be set in production")
+            raw_secret = secret.get_secret_value().strip()
+            if len(raw_secret) < 32 or raw_secret.startswith(_PLACEHOLDER_PREFIXES):
+                raise ValueError(
+                    f"{field_name} must be a non-placeholder secret of at least 32 characters"
+                )
+
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
