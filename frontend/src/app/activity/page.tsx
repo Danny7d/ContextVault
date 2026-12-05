@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Activity } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import { SiteHeader } from "@/components/site-header";
@@ -190,7 +191,7 @@ export default function ActivityPage() {
   if (unauthorized || !user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-6 dark:bg-black">
-        <div className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <h1 className="text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
             Authentication required
           </h1>
@@ -212,13 +213,18 @@ export default function ActivityPage() {
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <SiteHeader user={user} />
       <main className="mx-auto w-full max-w-6xl space-y-6 px-6 py-10">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            API Activity
-          </h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Machine data-plane request logs for your applications.
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Activity className="h-5.5 w-5.5" />
+          </span>
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              API Activity
+            </h1>
+            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+              Machine data-plane request logs for your applications.
+            </p>
+          </div>
         </div>
 
         {error && (
@@ -235,7 +241,7 @@ export default function ActivityPage() {
             aria-label="Usage summary"
             className="grid gap-4 sm:grid-cols-3"
           >
-            <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
               <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Requests
               </p>
@@ -243,7 +249,7 @@ export default function ActivityPage() {
                 {summary.total_requests}
               </p>
             </div>
-            <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
               <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Errors (4xx/5xx)
               </p>
@@ -251,7 +257,7 @@ export default function ActivityPage() {
                 {summary.error_count}
               </p>
             </div>
-            <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
               <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Avg latency
               </p>
@@ -262,7 +268,7 @@ export default function ActivityPage() {
           </section>
         )}
 
-        <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <form
             onSubmit={handleApplyFilters}
             className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"
@@ -358,7 +364,7 @@ export default function ActivityPage() {
           </form>
         </section>
 
-        <section className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           {isLoading ? (
             <p className="px-6 py-10 text-sm text-zinc-500 dark:text-zinc-400">Loading logs...</p>
           ) : logs.length === 0 ? (

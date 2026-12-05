@@ -2,6 +2,14 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  Bot,
+  KeyRound,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { type FormEvent, Suspense, useCallback, useEffect, useState } from "react";
 
 import { AuthenticatedShell } from "@/components/authenticated-shell";
@@ -316,31 +324,40 @@ function AgentDetailContent() {
         <div>
           <Link
             href={`/apps/${applicationId}`}
-            className="text-xs font-medium text-zinc-500 hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
           >
-            &larr; Back to Application
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to application
           </Link>
           <div className="mt-2 flex items-center gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-              {agent.name}
-            </h1>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                agent.is_active
-                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                  : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-              }`}
-            >
-              {agent.is_active ? "Active" : "Inactive"}
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+              <Bot className="h-5 w-5" />
             </span>
+            <div>
+              <div className="flex items-center gap-3">
+                <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+                  {agent.name}
+                </h1>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    agent.is_active
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                  }`}
+                >
+                  {agent.is_active ? "Active" : "Inactive"}
+                </span>
+              </div>
+              <p className="mt-1 font-mono text-xs text-zinc-500">agent_id: {agent.id}</p>
+            </div>
           </div>
-          <p className="mt-1 font-mono text-xs text-zinc-500">agent_id: {agent.id}</p>
         </div>
         <button
           type="button"
           onClick={() => setPendingAction({ kind: "delete-agent" })}
-          className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
         >
+          <Trash2 className="h-3.5 w-3.5" />
           Delete agent
         </button>
       </header>
@@ -363,10 +380,15 @@ function AgentDetailContent() {
       )}
 
       {/* Agent Identity Settings */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <h2 id="agent-settings-heading" className="text-lg font-semibold">
-          Agent Settings
-        </h2>
+      <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Settings2 className="h-4.5 w-4.5" />
+          </span>
+          <h2 id="agent-settings-heading" className="text-lg font-semibold">
+            Agent settings
+          </h2>
+        </div>
         <form
           onSubmit={handleSaveAgent}
           aria-labelledby="agent-settings-heading"
@@ -425,13 +447,18 @@ function AgentDetailContent() {
       </section>
 
       {/* Agent Namespace Permissions */}
-      <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <div>
-          <h2 className="text-lg font-semibold">Namespace Permissions</h2>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            Explicit least-privilege access per namespace inside this application. Unassigned
-            namespaces are denied by default.
-          </p>
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <ShieldCheck className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 className="text-lg font-semibold">Namespace permissions</h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Explicit least-privilege access per namespace inside this application. Unassigned
+              namespaces are denied by default.
+            </p>
+          </div>
         </div>
 
         {namespaces.length === 0 ? (
@@ -536,15 +563,20 @@ function AgentDetailContent() {
       </section>
 
       {/* API Keys */}
-      <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <div>
-          <h2 id="keys-heading" className="text-lg font-semibold">
-            API Keys ({apiKeys.length})
-          </h2>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            Machine Bearer credentials hashed server-side with HMAC-SHA256. Raw keys are displayed
-            only once upon creation and never stored in the browser.
-          </p>
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <KeyRound className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 id="keys-heading" className="text-lg font-semibold">
+              API keys ({apiKeys.length})
+            </h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Machine Bearer credentials hashed server-side with HMAC-SHA256. Raw keys are
+              displayed only once upon creation and never stored in the browser.
+            </p>
+          </div>
         </div>
 
         {oneTimeRawKey && (

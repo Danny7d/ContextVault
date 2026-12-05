@@ -2,6 +2,14 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  Bot,
+  KeyRound,
+  Layers,
+  Settings2,
+  Trash2,
+} from "lucide-react";
 import { type FormEvent, Suspense, useEffect, useState } from "react";
 
 import { AuthenticatedShell } from "@/components/authenticated-shell";
@@ -273,8 +281,12 @@ function ApplicationDetailContent() {
     <main className="mx-auto w-full max-w-5xl space-y-8 px-6 py-10">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-200 pb-6 dark:border-zinc-800">
         <div>
-          <Link href="/apps" className="text-xs font-medium text-zinc-500 hover:underline">
-            &larr; All Applications
+          <Link
+            href="/apps"
+            className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            All applications
           </Link>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
             {application.name}
@@ -286,8 +298,9 @@ function ApplicationDetailContent() {
         <button
           type="button"
           onClick={() => setPendingDelete({ kind: "application" })}
-          className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
         >
+          <Trash2 className="h-3.5 w-3.5" />
           Delete application
         </button>
       </header>
@@ -310,10 +323,15 @@ function ApplicationDetailContent() {
       )}
 
       {/* Application Settings */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <h2 id="app-settings-heading" className="text-lg font-semibold">
-          Application Settings
-        </h2>
+      <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Settings2 className="h-4.5 w-4.5" />
+          </span>
+          <h2 id="app-settings-heading" className="text-lg font-semibold">
+            Application settings
+          </h2>
+        </div>
         <form
           onSubmit={handleUpdateApp}
           aria-labelledby="app-settings-heading"
@@ -363,15 +381,20 @@ function ApplicationDetailContent() {
       </section>
 
       {/* Namespaces Section */}
-      <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <div>
-          <h2 id="namespaces-heading" className="text-lg font-semibold">
-            Namespaces ({namespaces.length})
-          </h2>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            Isolated memory partitions inside this application. Agents receive no access unless
-            explicitly granted.
-          </p>
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Layers className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 id="namespaces-heading" className="text-lg font-semibold">
+              Namespaces ({namespaces.length})
+            </h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Isolated memory partitions inside this application. Agents receive no access unless
+              explicitly granted.
+            </p>
+          </div>
         </div>
 
         <form
@@ -526,8 +549,9 @@ function ApplicationDetailContent() {
                         onClick={() =>
                           setPendingDelete({ kind: "namespace", id: ns.id, name: ns.name })
                         }
-                        className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                       >
+                        <Trash2 className="h-3 w-3" />
                         Delete
                       </button>
                     </div>
@@ -540,15 +564,20 @@ function ApplicationDetailContent() {
       </section>
 
       {/* Agents Section */}
-      <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <div>
-          <h2 id="agents-heading" className="text-lg font-semibold">
-            Agents ({agents.length})
-          </h2>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            Machine identities that authenticate via API keys and hold explicit namespace
-            permissions.
-          </p>
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Bot className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 id="agents-heading" className="text-lg font-semibold">
+              Agents ({agents.length})
+            </h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Machine identities that authenticate via API keys and hold explicit namespace
+              permissions.
+            </p>
+          </div>
         </div>
 
         <form
@@ -610,7 +639,13 @@ function ApplicationDetailContent() {
         </form>
 
         {agents.length === 0 ? (
-          <p className="text-sm text-zinc-500">No agents created yet.</p>
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-300 px-6 py-8 text-center dark:border-zinc-700">
+            <Bot className="h-8 w-8 text-zinc-300 dark:text-zinc-600" />
+            <p className="text-sm text-zinc-500 dark:text-zinc-400">
+              No agents yet. Create one above, then grant it namespace permissions and issue an
+              API key.
+            </p>
+          </div>
         ) : (
           <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
             {agents.map((agent) => (
@@ -618,29 +653,41 @@ function ApplicationDetailContent() {
                 key={agent.id}
                 className="flex flex-wrap items-center justify-between gap-3 py-4"
               >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <p className="font-medium text-zinc-950 dark:text-zinc-50">{agent.name}</p>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                        agent.is_active
-                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                          : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-                      }`}
-                    >
-                      {agent.is_active ? "Active" : "Inactive"}
-                    </span>
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      agent.is_active
+                        ? "bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300"
+                        : "bg-zinc-100 text-zinc-400 dark:bg-zinc-800 dark:text-zinc-500"
+                    }`}
+                  >
+                    <Bot className="h-4.5 w-4.5" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <p className="font-medium text-zinc-950 dark:text-zinc-50">{agent.name}</p>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                          agent.is_active
+                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                            : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                        }`}
+                      >
+                        {agent.is_active ? "Active" : "Inactive"}
+                      </span>
+                    </div>
+                    {agent.description && (
+                      <p className="mt-0.5 text-xs text-zinc-500">{agent.description}</p>
+                    )}
                   </div>
-                  {agent.description && (
-                    <p className="mt-0.5 text-xs text-zinc-500">{agent.description}</p>
-                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Link
                     href={`/apps/${applicationId}/agents/${agent.id}`}
-                    className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
                   >
-                    Permissions &amp; API Keys
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Permissions &amp; API keys
                   </Link>
                   <button
                     type="button"
@@ -654,8 +701,9 @@ function ApplicationDetailContent() {
                     onClick={() =>
                       setPendingDelete({ kind: "agent", id: agent.id, name: agent.name })
                     }
-                    className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                   >
+                    <Trash2 className="h-3 w-3" />
                     Delete
                   </button>
                 </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Database } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import { SiteHeader } from "@/components/site-header";
@@ -265,7 +266,7 @@ export default function MemoriesPage() {
   if (unauthorized || !user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-6 dark:bg-black">
-        <div className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <h1 className="text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
             Authentication required
           </h1>
@@ -293,14 +294,19 @@ export default function MemoriesPage() {
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <SiteHeader user={user} />
       <main className="mx-auto w-full max-w-6xl space-y-6 px-6 py-10">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Memory Explorer
-          </h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Browse and search memories across your applications. This is an administrative
-            view — agents still require explicit namespace permissions for data-plane access.
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Database className="h-5.5 w-5.5" />
+          </span>
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              Memory Explorer
+            </h1>
+            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+              Browse and search memories across your applications. Agents still require
+              explicit namespace permissions for data-plane access.
+            </p>
+          </div>
         </div>
 
         {error && (
@@ -312,7 +318,7 @@ export default function MemoriesPage() {
           </p>
         )}
 
-        <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <form
             onSubmit={handleApplyFilters}
             className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
@@ -465,7 +471,7 @@ export default function MemoriesPage() {
           </form>
         </section>
 
-        <section className="rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
             <h2 className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
               {mode === "search"

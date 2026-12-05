@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowRight, Boxes, Plus } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { AuthenticatedShell } from "@/components/authenticated-shell";
@@ -93,10 +94,20 @@ function ApplicationsContent() {
         </p>
       )}
 
-      <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <h2 id="create-app-heading" className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
-          Create application
-        </h2>
+      <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <Plus className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 id="create-app-heading" className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+              Create application
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              An isolated tenant for namespaces, agents, and memories.
+            </p>
+          </div>
+        </div>
         <form
           onSubmit={handleCreateApp}
           aria-labelledby="create-app-heading"
@@ -157,26 +168,38 @@ function ApplicationsContent() {
           Your applications ({applications.length})
         </h2>
         {applications.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-zinc-300 p-6 text-sm text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">
-            No applications yet. Create one above to configure namespaces and AI agents.
-          </p>
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-zinc-300 px-6 py-12 text-center dark:border-zinc-700">
+            <Boxes className="h-10 w-10 text-zinc-300 dark:text-zinc-600" />
+            <div>
+              <p className="font-medium text-zinc-900 dark:text-zinc-100">No applications yet</p>
+              <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+                Create one above to configure namespaces and AI agents.
+              </p>
+            </div>
+          </div>
         ) : (
           <ul className="grid gap-3 sm:grid-cols-2">
             {applications.map((app) => (
               <li
                 key={app.id}
-                className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm transition hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
+                className="group rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition hover:border-indigo-300 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-indigo-800"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="font-medium text-zinc-950 dark:text-zinc-50">{app.name}</h3>
-                    <p className="mt-0.5 font-mono text-xs text-zinc-500">{app.slug}</p>
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+                      <Boxes className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <h3 className="font-medium text-zinc-950 dark:text-zinc-50">{app.name}</h3>
+                      <p className="mt-0.5 font-mono text-xs text-zinc-500">{app.slug}</p>
+                    </div>
                   </div>
                   <Link
                     href={`/apps/${app.id}`}
-                    className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-800 transition group-hover:border-zinc-900 group-hover:bg-zinc-900 group-hover:text-white dark:border-zinc-700 dark:text-zinc-200 dark:group-hover:border-zinc-100 dark:group-hover:bg-zinc-100 dark:group-hover:text-zinc-950"
                   >
                     Open
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
               </li>

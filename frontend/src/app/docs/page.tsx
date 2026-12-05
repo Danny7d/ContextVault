@@ -1,28 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { BookOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { CodeBlock } from "@/components/code-block";
 import { SiteHeader } from "@/components/site-header";
 import { getMe } from "@/lib/api-client";
 import type { User } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
-
-function CodeBlock({ children, label }: { children: string; label?: string }) {
-  return (
-    <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
-      {label && (
-        <div className="border-b border-zinc-800 px-4 py-1.5 text-xs font-medium text-zinc-400">
-          {label}
-        </div>
-      )}
-      <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-200">
-        {children}
-      </pre>
-    </div>
-  );
-}
 
 function Step({
   number,
@@ -36,7 +23,7 @@ function Step({
   return (
     <section className="space-y-3">
       <h3 className="flex items-center gap-3 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
-        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
+        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-xs font-bold text-white">
           {number}
         </span>
         {title}
@@ -190,14 +177,19 @@ export default function DocsPage() {
       )}
 
       <main className="mx-auto w-full max-w-4xl space-y-10 px-6 py-12">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Integration Guide
-          </h1>
-          <p className="mt-2 text-base text-zinc-600 dark:text-zinc-400">
-            End-to-end walkthrough: create an application, namespace, agent, permissions,
-            and an API key — then store and search memories from your backend.
-          </p>
+        <div className="flex items-center gap-4">
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/25">
+            <BookOpen className="h-6 w-6" />
+          </span>
+          <div>
+            <h1 className="text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              Integration Guide
+            </h1>
+            <p className="mt-1 text-base text-zinc-600 dark:text-zinc-400">
+              End-to-end walkthrough: create an application, namespace, agent, permissions,
+              and an API key — then store and search memories from your backend.
+            </p>
+          </div>
         </div>
 
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
@@ -503,7 +495,7 @@ curl -X DELETE ${API_BASE}/v1/memories/c0ffee... \\
           </Step>
         </div>
 
-        <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <h2 className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
             Minimal integrations
           </h2>

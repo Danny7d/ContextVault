@@ -1,6 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import {
+  Activity,
+  Bot,
+  Boxes,
+  Database,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Timer,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { SiteHeader } from "@/components/site-header";
@@ -11,12 +21,37 @@ import {
 } from "@/lib/api-client";
 import type { DashboardSummary, User } from "@/lib/types";
 
-function StatCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function StatCard({
+  label,
+  value,
+  hint,
+  icon: Icon,
+  accent,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  accent?: "indigo" | "red";
+}) {
+  const iconWrap =
+    accent === "red"
+      ? "bg-red-100 text-red-600 dark:bg-red-950 dark:text-red-400"
+      : accent === "indigo"
+        ? "bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300"
+        : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400";
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-      <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-        {label}
-      </p>
+    <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+          {label}
+        </p>
+        {Icon && (
+          <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${iconWrap}`}>
+            <Icon className="h-4 w-4" />
+          </span>
+        )}
+      </div>
       <p className="mt-2 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
         {value}
       </p>
@@ -83,7 +118,7 @@ export default function DashboardPage() {
   if (unauthorized || !user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-6 dark:bg-black">
-        <div className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <h1 className="text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
             Authentication required
           </h1>
@@ -113,13 +148,18 @@ export default function DashboardPage() {
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <SiteHeader user={user} />
       <main className="mx-auto w-full max-w-6xl space-y-8 px-6 py-10">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Overview of your applications, agents, memories, and API activity.
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+            <LayoutDashboard className="h-5.5 w-5.5" />
+          </span>
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              Dashboard
+            </h1>
+            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+              Overview of your applications, agents, memories, and API activity.
+            </p>
+          </div>
         </div>
 
         {error && (
@@ -134,25 +174,29 @@ export default function DashboardPage() {
         {summary && (
           <>
             <section aria-label="Resource totals" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-              <StatCard label="Applications" value={String(summary.applications)} />
-              <StatCard label="Namespaces" value={String(summary.namespaces)} />
+              <StatCard label="Applications" value={String(summary.applications)} icon={Boxes} />
+              <StatCard label="Namespaces" value={String(summary.namespaces)} icon={Layers} />
               <StatCard
                 label="Agents"
                 value={String(summary.agents)}
                 hint={`${summary.active_agents} active`}
+                icon={Bot}
               />
-              <StatCard label="Memories" value={String(summary.memories)} />
-              <StatCard label="API keys" value={String(summary.api_keys)} />
+              <StatCard label="Memories" value={String(summary.memories)} icon={Database} accent="indigo" />
+              <StatCard label="API keys" value={String(summary.api_keys)} icon={KeyRound} />
             </section>
 
             <section aria-label="API activity last 24 hours" className="grid gap-4 sm:grid-cols-3">
               <StatCard
                 label="Requests (24h)"
                 value={String(summary.requests_24h)}
+                icon={Activity}
               />
               <StatCard
                 label="Errors (24h)"
                 value={String(summary.errors_24h)}
+                accent={summary.errors_24h > 0 ? "red" : undefined}
+                icon={Activity}
                 hint={
                   summary.requests_24h > 0
                     ? `${((summary.errors_24h / summary.requests_24h) * 100).toFixed(1)}% error rate`
@@ -166,26 +210,36 @@ export default function DashboardPage() {
                     ? `${summary.avg_latency_ms_24h} ms`
                     : "—"
                 }
+                icon={Timer}
               />
             </section>
 
-            <section className="rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+            <section className="rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
               <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
                 <h2 className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
                   Recent API activity
                 </h2>
                 <Link
                   href="/activity"
-                  className="text-sm font-medium text-zinc-600 underline hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  className="text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
                 >
                   View all
                 </Link>
               </div>
               {summary.recent_activity.length === 0 ? (
-                <p className="px-6 py-8 text-sm text-zinc-500 dark:text-zinc-400">
-                  No machine API calls recorded yet. Activity appears here once your agents
-                  start using their API keys.
-                </p>
+                <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+                  <Activity className="h-8 w-8 text-zinc-300 dark:text-zinc-600" />
+                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                    No machine API calls recorded yet. Activity appears here once your agents
+                    start using their API keys.
+                  </p>
+                  <Link
+                    href="/docs"
+                    className="text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+                  >
+                    See the integration guide →
+                  </Link>
+                </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">

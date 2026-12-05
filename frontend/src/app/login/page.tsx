@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowLeft, Database } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { ApiClientError, getMe, login, logout } from "@/lib/api-client";
@@ -51,9 +52,24 @@ export default function LoginPage() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-12">
-      <div className="rounded-xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+      <Link
+        href="/"
+        className="mx-auto mb-6 inline-flex items-center gap-2 text-sm font-medium text-zinc-500 transition hover:text-zinc-900 dark:hover:text-zinc-100"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        Back to home
+      </Link>
+      <div className="rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="mb-5 flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+            <Database className="h-4 w-4" />
+          </span>
+          <span className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+            ContextVault
+          </span>
+        </div>
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-          Sign in to ContextVault
+          Sign in
         </h1>
         <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
           Control-plane authentication backed by HttpOnly session cookies.
@@ -74,10 +90,10 @@ export default function LoginPage() {
               Signed in as <span className="font-medium">{currentUser.email}</span>
             </p>
             <Link
-              href="/apps"
+              href="/dashboard"
               className="block w-full rounded-lg bg-zinc-900 px-4 py-2.5 text-center text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
             >
-              Open Applications
+              Go to dashboard
             </Link>
             <button
               type="button"
