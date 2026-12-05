@@ -1,6 +1,35 @@
 # ContextVault
 
-Long-term memory infrastructure platform for AI agents and applications.
+**Long-term memory infrastructure for AI agents and applications.**
+
+ContextVault gives your agents durable, searchable memory that survives across sessions, conversations, and devices. Agents store facts, preferences, and events; retrieve the right context when they need it; and stay isolated per application, namespace, and subject.
+
+It is a multi-tenant platform with a human control plane (dashboard) and a machine data plane (API keys for agents).
+
+## What it does
+
+- **Persistent memory for agents** — Store structured memories (content + metadata + tags + importance + optional expiry) with automatic vector embeddings.
+- **Hybrid retrieval** — Semantic search (pgvector HNSW cosine) combined with full-text search, ranked by Reciprocal Rank Fusion, so agents find both paraphrases and exact keywords.
+- **Multi-tenant isolation** — Applications → Namespaces → Agents. Agents start with zero access; you grant explicit `can_read` / `can_write` / `can_delete` per namespace.
+- **Subject isolation** — Optional `subject_id` (e.g. customer ID) so one namespace can hold per-entity memories without creating a namespace per customer.
+- **Secure machine auth** — API keys in the form `cv_live_<prefix>_<secret>`, stored only as peppered HMAC digests, revocable, with per-agent rate limiting.
+- **Idempotent writes** — Safe retries via `Idempotency-Key` without duplicate memories or double embedding costs.
+- **Control plane** — Register, log in, manage apps, namespaces, agents, permissions, and keys from a Next.js dashboard (HttpOnly sessions + CSRF, no tokens in localStorage).
+- **Pluggable embeddings** — OpenAI or Google Gemini (1536-dim for MVP), with model/version isolation so vector spaces never mix.
+
+Live demo: [contextvault-rho.vercel.app](https://contextvault-rho.vercel.app)
+
+## Architecture at a glance
+
+| Layer | Role |
+|-------|------|
+| **Frontend** | Next.js control plane — login, apps, agents, keys, permissions |
+| **Backend** | FastAPI — human session auth + machine Bearer API |
+| **Database** | PostgreSQL 16 + pgvector — relational metadata + HNSW vectors + full-text |
+
+Memories are written and searched by agents using API keys. Humans never touch the data plane; agents never touch the control plane.
+
+See [docs/api.md](docs/api.md) for the full API contract and [docs/architecture/decisions.md](docs/architecture/decisions.md) for the design rationale.
 
 ## Project Structure
 
@@ -8,8 +37,8 @@ Long-term memory infrastructure platform for AI agents and applications.
 contextvault/
 ├── frontend/           # Next.js (TypeScript, App Router, Tailwind CSS, ESLint)
 ├── backend/            # FastAPI (Python, SQLAlchemy 2.0, Alembic, Pydantic)
-├── docs/               # Architecture decisions (decisions.md) & API docs (api.md)
-├── docker-compose.yml  # Development-only PostgreSQL + pgvector database
+├── docs/               # Architecture decisions & API docs
+├── docker-compose.yml  # Development-only PostgreSQL + pgvector
 ├── .gitignore
 ├── .env.example
 └── README.md
