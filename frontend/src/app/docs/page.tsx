@@ -209,7 +209,7 @@ export default function DocsPage() {
               Sign in to the dashboard and create an application (or use the API). Each
               application is an isolated tenant boundary for namespaces, agents, and memories.
             </p>
-            <CodeBlock label="POST /v1/apps">{`curl -X POST ${API_BASE}/v1/apps \\
+            <CodeBlock label="POST /v1/apps" >{`curl -X POST ${API_BASE}/v1/apps \\
   -H "Content-Type: application/json" \\
   -H "X-CSRF-Token: $CSRF_TOKEN" \\
   -b cookies.txt \\
@@ -486,21 +486,29 @@ curl -X DELETE ${API_BASE}/v1/memories/c0ffee... \\
             <p>
               Rate limits are fixed 60-second windows per agent (default 60
               req/min, configurable). Honor <code className="font-mono">Retry-After</code>{" "}
-              and exponential backoff on 429/503.
+              and exponential backoff for 5xx responses. Monitor your usage on the{" "}
+              <Link href="/activity" className="font-medium underline">
+                Activity
+              </Link>{" "}
+              page.
             </p>
           </Step>
         </div>
 
-        <section className="space-y-4">
-          <h2 className="text-xl font-semibold text-zinc-950 dark:text-zinc-50">
-            Ready-to-run examples
+        <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+          <h2 className="text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+            Minimal integrations
           </h2>
-          <CodeBlock label="Python">{PYTHON_EXAMPLE}</CodeBlock>
-          <CodeBlock label="TypeScript">{TS_EXAMPLE}</CodeBlock>
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            Both examples read credentials from environment variables — never hard-code keys.
+          </p>
+          <CodeBlock label="Python (httpx)">{PYTHON_EXAMPLE}</CodeBlock>
+          <CodeBlock label="TypeScript (Node fetch)">{TS_EXAMPLE}</CodeBlock>
         </section>
 
-        <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Full OpenAPI reference lives at <code className="font-mono">docs/api.md</code> in the repository.
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          Machine auth details, session/CSRF model, and endpoint reference:{" "}
+          <code className="font-mono">docs/api.md</code> in the repository.
         </p>
       </main>
     </div>

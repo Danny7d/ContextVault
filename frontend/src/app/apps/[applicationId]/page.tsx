@@ -325,7 +325,7 @@ function ApplicationDetailContent() {
       {/* Application Settings */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
             <Settings2 className="h-4.5 w-4.5" />
           </span>
           <h2 id="app-settings-heading" className="text-lg font-semibold">
@@ -383,7 +383,7 @@ function ApplicationDetailContent() {
       {/* Namespaces Section */}
       <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
             <Layers className="h-4.5 w-4.5" />
           </span>
           <div>
@@ -569,7 +569,7 @@ function ApplicationDetailContent() {
       {/* Agents Section */}
       <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
             <Bot className="h-4.5 w-4.5" />
           </span>
           <div>
@@ -660,7 +660,7 @@ function ApplicationDetailContent() {
                   <span
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                       agent.is_active
-                        ? "bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300"
+                        ? "bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300"
                         : "bg-zinc-100 text-zinc-400 dark:bg-zinc-800 dark:text-zinc-500"
                     }`}
                   >
@@ -687,7 +687,7 @@ function ApplicationDetailContent() {
                 <div className="flex flex-wrap gap-2">
                   <Link
                     href={`/apps/${applicationId}/agents/${agent.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-teal-500 dark:bg-teal-500 dark:hover:bg-teal-400"
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     Permissions &amp; API keys
