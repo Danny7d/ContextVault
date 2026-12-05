@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_MEMORY_CONTENT_LENGTH = 32768
+MAX_SEARCH_QUERY_LENGTH = 8192
 MAX_SUBJECT_ID_LENGTH = 255
 MAX_TAGS_COUNT = 32
 MAX_TAG_LENGTH = 64
@@ -87,6 +88,14 @@ def _validate_future_aware_datetime(value: datetime | None) -> datetime | None:
     if normalized <= datetime.now(UTC):
         raise ValueError("expires_at must be in the future")
     return normalized
+
+
+def _validate_aware_datetime(value: datetime | None, *, field_name: str) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must be timezone-aware (include a UTC offset or 'Z')")
+    return value.astimezone(UTC)
 
 
 class MemoryCreateRequest(BaseModel):
@@ -214,6 +223,86 @@ class MemoryListResponse(BaseModel):
     """Paginated list of memories visible to the authenticated agent."""
 
     items: list[MemoryResponse]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class MemorySearchRequest(BaseModel):
+    """Machine data-plane payload for hybrid (pgvector + PostgreSQL FTS) memory retrieval."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    query: str = Field(min_length=1, max_length=MAX_SEARCH_QUERY_LENGTH)
+    namespace_id: uuid.UUID | None = None
+    subject_id: str | None = None
+    tags: list[str] | None = None
+    created_after: datetime | None = None
+    created_before: datetime | None = None
+    expires_before: datetime | None = None
+    limit: int = Field(default=10, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("query cannot contain null bytes")
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("query cannot be blank")
+        if len(cleaned) > MAX_SEARCH_QUERY_LENGTH:
+            raise ValueError(f"query must be at most {MAX_SEARCH_QUERY_LENGTH} characters")
+        return cleaned
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_id(cls, value: str | None) -> str | None:
+        return _clean_subject_id(value)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: list[str] | None) -> list[str] | None:
+        return _clean_tags(value)
+
+    @field_validator("created_after")
+    @classmethod
+    def validate_created_after(cls, value: datetime | None) -> datetime | None:
+        return _validate_aware_datetime(value, field_name="created_after")
+
+    @field_validator("created_before")
+    @classmethod
+    def validate_created_before(cls, value: datetime | None) -> datetime | None:
+        return _validate_aware_datetime(value, field_name="created_before")
+
+    @field_validator("expires_before")
+    @classmethod
+    def validate_expires_before(cls, value: datetime | None) -> datetime | None:
+        return _validate_aware_datetime(value, field_name="expires_before")
+
+
+class MemorySearchResultItem(BaseModel):
+    """Single ranked memory returned by hybrid search (never exposes embedding vectors)."""
+
+    memory_id: uuid.UUID
+    namespace_id: uuid.UUID
+    subject_id: str | None
+    content: str
+    metadata: dict[str, Any]
+    tags: list[str]
+    importance_score: float
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None
+    relevance_score: float
+
+
+class MemorySearchResponse(BaseModel):
+    """Unified RRF-ranked hybrid retrieval response over the bounded candidate pool."""
+
+    query: str
+    items: list[MemorySearchResultItem]
     total: int
     limit: int
     offset: int

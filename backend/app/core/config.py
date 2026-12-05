@@ -71,6 +71,15 @@ class Settings(BaseSettings):
     MEMORY_MAX_CONTENT_LENGTH: int = Field(default=32768, ge=1, le=1000000)
     IDEMPOTENCY_TTL_HOURS: int = Field(default=24, ge=1, le=720)
 
+    # Hybrid retrieval & RRF ranking (ADR-014)
+    HYBRID_SEARCH_VECTOR_CANDIDATES: int = Field(default=100, ge=1, le=500)
+    HYBRID_SEARCH_LEXICAL_CANDIDATES: int = Field(default=100, ge=1, le=500)
+    HYBRID_SEARCH_RRF_K: int = Field(default=60, ge=1, le=1000)
+    HYBRID_SEARCH_HNSW_EF_SEARCH: int = Field(default=100, ge=1, le=1000)
+    HYBRID_SEARCH_HNSW_ITERATIVE_SCAN: Literal["off", "relaxed_order", "strict_order"] = (
+        "relaxed_order"
+    )
+
     # Optional / deferred
     REDIS_URL: str | None = None
 

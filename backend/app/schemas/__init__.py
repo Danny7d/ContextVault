@@ -29,6 +29,9 @@ from app.schemas.memory import (
     MemoryCreateRequest,
     MemoryListResponse,
     MemoryResponse,
+    MemorySearchRequest,
+    MemorySearchResponse,
+    MemorySearchResultItem,
     MemoryUpdateRequest,
 )
 from app.schemas.namespace import (
@@ -59,6 +62,9 @@ __all__ = [
     "MemoryCreateRequest",
     "MemoryListResponse",
     "MemoryResponse",
+    "MemorySearchRequest",
+    "MemorySearchResponse",
+    "MemorySearchResultItem",
     "MemoryUpdateRequest",
     "NamespaceCreateRequest",
     "NamespaceListResponse",

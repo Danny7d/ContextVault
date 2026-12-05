@@ -83,6 +83,14 @@ from app.services.namespace_service import (
     list_namespaces,
     update_namespace,
 )
+from app.services.retrieval_service import (
+    DEFAULT_RRF_K,
+    CandidateRecord,
+    FusedCandidate,
+    MemorySearchStorageError,
+    compute_rrf_rankings,
+    search_memories_for_agent,
+)
 
 __all__ = [
     "AgentNotFoundError",
@@ -90,6 +98,8 @@ __all__ = [
     "ApplicationNotFoundError",
     "CrossApplicationPermissionError",
     "DuplicateAgentNameError",
+    "CandidateRecord",
+    "DEFAULT_RRF_K",
     "DuplicateApplicationSlugError",
     "DuplicateNamespaceSlugError",
     "EmailAlreadyRegisteredError",
@@ -100,6 +110,7 @@ __all__ = [
     "EmbeddingRateLimitError",
     "EmbeddingTimeoutError",
     "EmbeddingValidationError",
+    "FusedCandidate",
     "IdempotencyConflictError",
     "InactiveAccountError",
     "InvalidApiKeyError",
@@ -111,6 +122,7 @@ __all__ = [
     "MemoryNamespaceNotFoundError",
     "MemoryNotFoundError",
     "MemoryPermissionDeniedError",
+    "MemorySearchStorageError",
     "MemoryVersionConflictError",
     "NamespaceAccessDeniedError",
     "NamespaceNotFoundError",
@@ -121,6 +133,7 @@ __all__ = [
     "authenticate_agent_api_key",
     "authenticate_user",
     "authorize_namespace_access",
+    "compute_rrf_rankings",
     "create_agent",
     "create_api_key",
     "create_application",
@@ -151,6 +164,7 @@ __all__ = [
     "resolve_active_session",
     "revoke_api_key",
     "revoke_session",
+    "search_memories_for_agent",
     "update_agent",
     "update_application",
     "update_memory_for_agent",

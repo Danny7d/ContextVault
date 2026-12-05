@@ -86,9 +86,9 @@ Frontend control-plane pages (`/login`, `/register`, `/apps`, `/apps/[applicatio
 
 ### Backend
 
-Configure `API_KEY_PEPPER` (required in staging/production), embedding provider settings (`EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`), memory lifecycle/idempotency limits (`MEMORY_MAX_CONTENT_LENGTH`, `IDEMPOTENCY_TTL_HOURS`), and optional rate-limiting settings (`AGENT_RATE_LIMIT_ENABLED`, `AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE`, `API_KEY_LAST_USED_TOUCH_SECONDS`) in `.env` (see `.env.example`).
+Configure `API_KEY_PEPPER` (required in staging/production), embedding provider settings (`EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`), memory lifecycle/idempotency limits (`MEMORY_MAX_CONTENT_LENGTH`, `IDEMPOTENCY_TTL_HOURS`), hybrid retrieval tuning (`HYBRID_SEARCH_VECTOR_CANDIDATES`, `HYBRID_SEARCH_LEXICAL_CANDIDATES`, `HYBRID_SEARCH_RRF_K`, `HYBRID_SEARCH_HNSW_EF_SEARCH`, `HYBRID_SEARCH_HNSW_ITERATIVE_SCAN`), and optional rate-limiting settings (`AGENT_RATE_LIMIT_ENABLED`, `AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE`, `API_KEY_LAST_USED_TOUCH_SECONDS`) in `.env` (see `.env.example`).
 
-Machine data-plane endpoints (`/v1/agents/me`, `/v1/memories`, `/v1/memories/{memory_id}`) require `Authorization: Bearer cv_live_<prefix>_<secret>` API keys with explicit per-namespace permissions (`can_read`, `can_write`, `can_delete`).
+Machine data-plane endpoints (`/v1/agents/me`, `/v1/memories`, `/v1/memories/{memory_id}`, `/v1/memories/search`) require `Authorization: Bearer cv_live_<prefix>_<secret>` API keys with explicit per-namespace permissions (`can_read`, `can_write`, `can_delete`). Hybrid retrieval (`POST /v1/memories/search`) combines `pgvector` HNSW cosine similarity and PostgreSQL `content_tsv` full-text search using Reciprocal Rank Fusion (`k=60`).
 
 ```bash
 cd backend

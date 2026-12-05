@@ -103,3 +103,15 @@
   - Compute external embeddings *before* acquiring PostgreSQL `SELECT ... FOR UPDATE` row locks (with `populate_existing=True`) so database connections are not held open across network I/O, while serializing concurrent mutations cleanly and keeping `content` and `memory_embeddings` strictly synchronized.
   - Use hard deletion (`204 No Content`) with `ON DELETE CASCADE` to `memory_embeddings` for `DELETE /v1/memories/{memory_id}` in MVP.
   - Reserve `memories.archived_at` for a future archival batch: all normal read/update queries already enforce `archived_at IS NULL`, and future archival/restoration endpoints will operate via explicit flags rather than altering default read visibility.
+
+## ADR-014: Hybrid Memory Retrieval via Bounded pgvector + PostgreSQL FTS and Reciprocal Rank Fusion
+- **Status:** Accepted
+- **Context:** Semantic-only vector retrieval misses exact identifiers/keywords, while lexical-only search misses paraphrases. Raw cosine distances (`<=>`) and PostgreSQL `ts_rank_cd` scores inhabit incompatible scales and cannot be meaningfully summed directly.
+- **Decision:**
+  - Implement `POST /v1/memories/search` as a two-leg bounded database retrieval fused in Python using **Reciprocal Rank Fusion (`RRF_score(d) = Σ 1 / (k + rank_i(d))`, `k = 60`)** with deterministic tie-breaking `(relevance_score DESC, best_rank ASC, created_at DESC, memory_id DESC)`.
+  - Generate the query embedding outside any database transaction, then run:
+    1. **Vector leg:** Join `memory_embeddings` and `memories` filtered by `(provider, model, model_version, dimensions)` compatibility plus tenant/namespace/subject/expiry/archive predicates, ordering purely by `embedding <=> query_vector` (`LIMIT HYBRID_SEARCH_VECTOR_CANDIDATES`, default `100`) so PostgreSQL's planner can use `ix_memory_embeddings_embedding_hnsw`, with transaction-local `hnsw.iterative_scan = relaxed_order` (`pgvector 0.8+`) and `hnsw.ef_search >= candidate_limit` to mitigate post-filter recall loss.
+    2. **Lexical leg:** Query `memories.content_tsv` (`ix_memories_content_tsv` GIN index) via `websearch_to_tsquery('english', query)` and `ts_rank_cd` (`LIMIT HYBRID_SEARCH_LEXICAL_CANDIDATES`, default `100`), preventing syntax exceptions on arbitrary user queries.
+- **Trade-offs & Limitations:**
+  - *Pros:* Zero extra search infrastructure (no Elasticsearch/Redis), exact tenant/subject permission enforcement inside both legs, deterministic bounded latency, and model-version isolation.
+  - *Cons:* Pagination (`total`, `has_more`) applies to the bounded fused candidate pool rather than an exhaustive full-table count; very high-scale selective tenant/subject filtering may later warrant partial/partitioned HNSW indexes or `memory_embeddings` tenant denormalization.

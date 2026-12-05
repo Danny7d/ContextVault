@@ -207,6 +207,39 @@ Updates mutable fields (`content`, `metadata`, `tags`, `importance_score`, `expi
 #### `DELETE /v1/memories/{memory_id}`
 Hard-deletes a memory (`can_delete`) and cascades deletion to `memory_embeddings` (`ON DELETE CASCADE`). Returns `204 No Content`, `403` if lacking `can_delete`, or `404` if missing or owned by another application. (Soft deletion is not used in MVP.)
 
+#### `POST /v1/memories/search`
+Executes hybrid memory retrieval (`CurrentAgent`, `can_read`) combining **pgvector cosine similarity** and **PostgreSQL full-text search** via **Reciprocal Rank Fusion (RRF)**.
+
+Request body:
+
+```json
+{
+  "query": "What communication preferences does this customer have?",
+  "namespace_id": "uuid",
+  "subject_id": "cust_12345",
+  "tags": ["preference"],
+  "created_after": null,
+  "created_before": null,
+  "expires_before": null,
+  "limit": 10,
+  "offset": 0
+}
+```
+
+- **Permission & Isolation Semantics:**
+  - `namespace_id` provided: verifies namespace belongs to `agent.application_id` (`404` otherwise) and agent holds `can_read` (`403` otherwise).
+  - `namespace_id` omitted: searches strictly across namespaces where the agent has explicit `can_read = true` (returns `total: 0, items: []` immediately if none, without calling the embedding provider).
+  - `subject_id`, `tags`, `created_after`, `created_before`, `expires_before`, `archived_at IS NULL`, and `(expires_at IS NULL OR expires_at > now())` are enforced inside both retrieval queries before candidates are ranked or counted.
+- **Vector Retrieval:** Generates a query embedding via the configured provider (`EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `EMBEDDING_MODEL_VERSION` / `EMBEDDING_DIMENSIONS`) outside any database transaction, restricts `memory_embeddings` strictly to matching `(provider, model, model_version, dimensions)`, sets transaction-local `hnsw.iterative_scan` (`relaxed_order`) and `hnsw.ef_search`, and orders by `<=>` cosine distance up to `HYBRID_SEARCH_VECTOR_CANDIDATES` (default `100`).
+- **Lexical Retrieval:** Queries the generated `memories.content_tsv` GIN-indexed column with `websearch_to_tsquery('english', query)` (safely returning 0 lexical hits on punctuation-only or malformed boolean strings), ranks with `ts_rank_cd`, and caps at `HYBRID_SEARCH_LEXICAL_CANDIDATES` (default `100`).
+- **Reciprocal Rank Fusion (RRF):** Combines 1-based vector and lexical ranks using `RRF_score(d) = Σ 1 / (k + rank_i(d))` with `k = HYBRID_SEARCH_RRF_K` (default `60`). Ties break deterministically by best constituent rank, newer `created_at`, and descending `memory_id`.
+- **Response & `total` Semantics:** Returns `{"query": str, "items": [MemorySearchResultItem, ...], "total": int, "limit": int, "offset": int, "has_more": bool}` where each item includes `memory_id`, `namespace_id`, `subject_id`, `content`, `metadata`, `tags`, `importance_score`, `created_at`, `updated_at`, `expires_at`, and `relevance_score` (never vectors or secrets). `total` is the count of unique memories in the **bounded fused candidate pool** (not an unrestricted full-corpus match count).
+- **Error Responses:** `401`, `403`, `404`, `422` (blank/null-byte query or naive filter datetimes), `429`, `503` (embedding provider or storage unavailable), `504` (embedding timeout).
+- **Known Limitations:**
+  - `total` and pagination (`limit`/`offset`) operate over the bounded fused candidate set (`<= HYBRID_SEARCH_VECTOR_CANDIDATES + HYBRID_SEARCH_LEXICAL_CANDIDATES`), so deep `offset` beyond the candidate pool returns `items: []`.
+  - `websearch_to_tsquery('english', ...)` defaults to `AND` between unquoted words unless `OR` is explicitly capitalized; partial lexical misses rely on vector similarity.
+  - Because `memory_embeddings` joins `memories` for tenant/subject predicates, extreme post-filter selectivity may require larger `hnsw.ef_search` or future pre-partitioned vector indexes at high multi-million-row scale.
+
 #### Future Archival Handling (Deferred)
 The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
 

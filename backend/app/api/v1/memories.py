@@ -14,6 +14,8 @@ from app.schemas.memory import (
     MemoryCreateRequest,
     MemoryListResponse,
     MemoryResponse,
+    MemorySearchRequest,
+    MemorySearchResponse,
     MemoryUpdateRequest,
 )
 from app.services.embedding_service import (
@@ -32,6 +34,10 @@ from app.services.memory_service import (
     get_memory_for_agent,
     list_memories_for_agent,
     update_memory_for_agent,
+)
+from app.services.retrieval_service import (
+    MemorySearchStorageError,
+    search_memories_for_agent,
 )
 
 router = APIRouter(prefix="/memories", tags=["memories"])
@@ -190,6 +196,53 @@ async def list_memories(
         offset=offset,
         has_more=(offset + len(items)) < total,
     )
+
+
+@router.post(
+    "/search",
+    response_model=MemorySearchResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def search_memories(
+    payload: MemorySearchRequest,
+    request: Request,
+    agent_ctx: CurrentAgent,
+    db: DbSession,
+) -> MemorySearchResponse:
+    """Hybrid pgvector + PostgreSQL full-text search combined via Reciprocal Rank Fusion."""
+    settings = get_request_settings(request)
+    embedding_provider = get_request_embedding_provider(request)
+
+    try:
+        return await search_memories_for_agent(
+            db,
+            settings=settings,
+            embedding_provider=embedding_provider,
+            agent=agent_ctx.agent,
+            payload=payload,
+        )
+    except InvalidMemoryInputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except MemoryNamespaceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Namespace not found",
+        ) from exc
+    except MemoryPermissionDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except EmbeddingError as exc:
+        _raise_embedding_http_error(exc)
+    except MemorySearchStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory search temporarily unavailable",
+        ) from exc
 
 
 @router.get(

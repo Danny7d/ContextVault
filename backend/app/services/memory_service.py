@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -291,29 +291,15 @@ async def create_memory_for_agent(
         raise
 
 
-async def list_memories_for_agent(
+async def resolve_readable_namespace_ids(
     db: AsyncSession,
     *,
     agent: Agent,
     namespace_id: uuid.UUID | None,
-    subject_id: str | None,
-    tags: list[str] | None,
-    created_after: datetime | None,
-    created_before: datetime | None,
-    expires_before: datetime | None,
-    limit: int,
-    offset: int,
-) -> tuple[list[MemoryResponse], int]:
-    """List active, non-expired memories across permitted namespaces with filters."""
+) -> list[uuid.UUID]:
+    """Resolve explicit `can_read` namespace IDs for `agent`, enforcing tenant boundaries."""
     if not agent.is_active:
         raise MemoryPermissionDeniedError("Agent is inactive")
-
-    now = datetime.now(UTC)
-    predicates = [
-        Memory.application_id == agent.application_id,
-        Memory.archived_at.is_(None),
-        or_(Memory.expires_at.is_(None), Memory.expires_at > now),
-    ]
 
     if namespace_id is not None:
         namespace = await db.scalar(
@@ -333,23 +319,44 @@ async def list_memories_for_agent(
             )
         except NamespaceAccessDeniedError as exc:
             raise MemoryPermissionDeniedError(str(exc)) from exc
-        predicates.append(Memory.namespace_id == namespace.id)
-    else:
-        readable_ns_ids = list(
-            (
-                await db.scalars(
-                    select(AgentNamespacePermission.namespace_id).where(
-                        AgentNamespacePermission.agent_id == agent.id,
-                        AgentNamespacePermission.application_id == agent.application_id,
-                        AgentNamespacePermission.can_read.is_(True),
-                    )
-                )
-            ).all()
-        )
-        if not readable_ns_ids:
-            return [], 0
-        predicates.append(Memory.namespace_id.in_(readable_ns_ids))
+        return [namespace.id]
 
+    return list(
+        (
+            await db.scalars(
+                select(AgentNamespacePermission.namespace_id).where(
+                    AgentNamespacePermission.agent_id == agent.id,
+                    AgentNamespacePermission.application_id == agent.application_id,
+                    AgentNamespacePermission.can_read.is_(True),
+                )
+            )
+        ).all()
+    )
+
+
+def build_active_memory_predicates(
+    *,
+    application_id: uuid.UUID,
+    namespace_ids: list[uuid.UUID],
+    now: datetime,
+    subject_id: str | None,
+    tags: list[str] | None,
+    created_after: datetime | None,
+    created_before: datetime | None,
+    expires_before: datetime | None,
+) -> list[ColumnElement[bool]]:
+    """Build shared SQLAlchemy predicates excluding archived/expired rows and isolating tenant."""
+    namespace_pred = (
+        Memory.namespace_id == namespace_ids[0]
+        if len(namespace_ids) == 1
+        else Memory.namespace_id.in_(namespace_ids)
+    )
+    predicates: list[ColumnElement[bool]] = [
+        Memory.application_id == application_id,
+        namespace_pred,
+        Memory.archived_at.is_(None),
+        or_(Memory.expires_at.is_(None), Memory.expires_at > now),
+    ]
     if subject_id is not None:
         predicates.append(Memory.subject_id == subject_id)
     if tags:
@@ -361,6 +368,41 @@ async def list_memories_for_agent(
     if expires_before is not None:
         predicates.append(Memory.expires_at.is_not(None))
         predicates.append(Memory.expires_at <= expires_before)
+    return predicates
+
+
+async def list_memories_for_agent(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    namespace_id: uuid.UUID | None,
+    subject_id: str | None,
+    tags: list[str] | None,
+    created_after: datetime | None,
+    created_before: datetime | None,
+    expires_before: datetime | None,
+    limit: int,
+    offset: int,
+) -> tuple[list[MemoryResponse], int]:
+    """List active, non-expired memories across permitted namespaces with filters."""
+    readable_ns_ids = await resolve_readable_namespace_ids(
+        db,
+        agent=agent,
+        namespace_id=namespace_id,
+    )
+    if not readable_ns_ids:
+        return [], 0
+
+    predicates = build_active_memory_predicates(
+        application_id=agent.application_id,
+        namespace_ids=readable_ns_ids,
+        now=datetime.now(UTC),
+        subject_id=subject_id,
+        tags=tags,
+        created_after=created_after,
+        created_before=created_before,
+        expires_before=expires_before,
+    )
 
     total = int((await db.scalar(select(func.count(Memory.id)).where(*predicates))) or 0)
     rows = (
