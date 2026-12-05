@@ -53,8 +53,8 @@ export function PourScroll() {
         const amp = still ? 0 : 6 + slosh;
         const t = still ? 0 : time / 1000;
         const top = height - level * (height + amp * 2) + amp;
-        wave(top, amp, t * 1.6, "rgba(99, 102, 241, 0.14)");
-        wave(top + 8, amp * 0.8, -t * 2.1 + 2, "rgba(139, 92, 246, 0.14)");
+        wave(top, amp, t * 1.6, "rgba(13, 148, 136, 0.14)");
+        wave(top + 8, amp * 0.8, -t * 2.1 + 2, "rgba(8, 145, 178, 0.14)");
       }
       frame = requestAnimationFrame(draw);
     };

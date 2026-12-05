@@ -48,7 +48,7 @@ export function SiteHeader({ user }: { user: User }) {
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3">
         <div className="flex items-center gap-6">
           <Link href="/dashboard" className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-cyan-700 text-white">
               <Database className="h-4 w-4" />
             </span>
             <span className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
@@ -80,7 +80,7 @@ export function SiteHeader({ user }: { user: User }) {
         </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-xs font-bold text-white">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-teal-600 to-cyan-700 text-xs font-bold text-white">
               {initial}
             </span>
             <span className="hidden max-w-[180px] truncate text-sm text-zinc-500 sm:inline dark:text-zinc-400">

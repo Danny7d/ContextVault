@@ -60,9 +60,9 @@ export function PondRipple() {
           // Shade by slope: lit on one side of a ripple, darker on the other.
           const slope = current[i - 1] - current[i + 1] + current[i - cols] - current[i + cols];
           const o = i * 4;
-          data[o] = slope > 0 ? 165 : 79;
-          data[o + 1] = slope > 0 ? 180 : 70;
-          data[o + 2] = slope > 0 ? 252 : 229;
+          data[o] = slope > 0 ? 94 : 15;
+          data[o + 1] = slope > 0 ? 234 : 118;
+          data[o + 2] = slope > 0 ? 212 : 110;
           data[o + 3] = Math.min(150, Math.abs(slope) * 170);
         }
       }
