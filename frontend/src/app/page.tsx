@@ -11,6 +11,8 @@ import {
   Zap,
 } from "lucide-react";
 
+import { PourScroll } from "@/components/pour-scroll";
+
 const FEATURES = [
   {
     icon: Brain,
@@ -76,6 +78,8 @@ const STEPS = [
 export default function Home() {
   return (
     <div className="flex flex-1 flex-col bg-zinc-50 dark:bg-black">
+      <PourScroll />
+
       {/* Nav */}
       <header className="border-b border-zinc-200/70 bg-white/80 backdrop-blur dark:border-zinc-800/70 dark:bg-zinc-950/80">
         <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-6 py-4">

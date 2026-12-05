@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowLeft, Database } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
+import { PondRipple } from "@/components/pond-ripple";
 import { ApiClientError, getMe, login, logout } from "@/lib/api-client";
 import type { User } from "@/lib/types";
 
@@ -52,6 +53,7 @@ export default function LoginPage() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-12">
+      <PondRipple />
       <Link
         href="/"
         className="mx-auto mb-6 inline-flex items-center gap-2 text-sm font-medium text-zinc-500 transition hover:text-zinc-900 dark:hover:text-zinc-100"
