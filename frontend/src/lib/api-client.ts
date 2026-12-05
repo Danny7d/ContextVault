@@ -9,12 +9,17 @@ import type {
   Application,
   ApplicationListResponse,
   AuthSessionResponse,
+  BrowseMemoriesParams,
+  ControlMemoryListResponse,
+  ControlMemorySearchRequest,
   CreateAgentInput,
   CreateApiKeyInput,
   CreateApplicationInput,
   CreateNamespaceInput,
+  DashboardSummary,
   LoginInput,
   LogoutResponse,
+  MemorySearchResponse,
   Namespace,
   NamespaceListResponse,
   PermissionUpsertInput,
@@ -22,6 +27,9 @@ import type {
   UpdateAgentInput,
   UpdateApplicationInput,
   UpdateNamespaceInput,
+  UsageLogListResponse,
+  UsageLogsParams,
+  UsageSummary,
 } from "./types";
 
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
@@ -422,5 +430,98 @@ export async function revokeApiKey(keyId: string): Promise<ApiKey> {
   return request<ApiKey>(`/v1/keys/${encodeURIComponent(keyId)}`, {
     method: "DELETE",
     requiresCsrf: true,
+  });
+}
+
+function buildQueryString(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") {
+      search.set(key, String(value));
+    }
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+export async function getDashboardSummary(
+  signal?: AbortSignal,
+): Promise<DashboardSummary> {
+  return request<DashboardSummary>("/v1/control/dashboard", {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function browseControlMemories(
+  params: BrowseMemoriesParams = {},
+  signal?: AbortSignal,
+): Promise<ControlMemoryListResponse> {
+  const query = buildQueryString({
+    application_id: params.application_id,
+    namespace_id: params.namespace_id,
+    subject_id: params.subject_id,
+    tags: params.tags,
+    status: params.status,
+    created_after: params.created_after,
+    created_before: params.created_before,
+    limit: params.limit,
+    offset: params.offset,
+  });
+  return request<ControlMemoryListResponse>(`/v1/control/memories${query}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function searchControlMemories(
+  input: ControlMemorySearchRequest,
+  signal?: AbortSignal,
+): Promise<MemorySearchResponse> {
+  return request<MemorySearchResponse>("/v1/control/memories/search", {
+    method: "POST",
+    body: input,
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function listUsageLogs(
+  params: UsageLogsParams = {},
+  signal?: AbortSignal,
+): Promise<UsageLogListResponse> {
+  const query = buildQueryString({
+    application_id: params.application_id,
+    agent_id: params.agent_id,
+    status: params.status,
+    created_after: params.created_after,
+    created_before: params.created_before,
+    limit: params.limit,
+    offset: params.offset,
+  });
+  return request<UsageLogListResponse>(`/v1/control/usage${query}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function getUsageSummary(
+  params: Omit<UsageLogsParams, "limit" | "offset"> = {},
+  signal?: AbortSignal,
+): Promise<UsageSummary> {
+  const query = buildQueryString({
+    application_id: params.application_id,
+    agent_id: params.agent_id,
+    status: params.status,
+    created_after: params.created_after,
+    created_before: params.created_before,
+  });
+  return request<UsageSummary>(`/v1/control/usage/summary${query}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
   });
 }

@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, delete, func, or_, select, update
@@ -336,7 +337,7 @@ async def resolve_readable_namespace_ids(
 
 def build_active_memory_predicates(
     *,
-    application_id: uuid.UUID,
+    application_ids: Sequence[uuid.UUID],
     namespace_ids: list[uuid.UUID],
     now: datetime,
     subject_id: str | None,
@@ -345,14 +346,19 @@ def build_active_memory_predicates(
     created_before: datetime | None,
     expires_before: datetime | None,
 ) -> list[ColumnElement[bool]]:
-    """Build shared SQLAlchemy predicates excluding archived/expired rows and isolating tenant."""
+    """Build shared SQLAlchemy predicates excluding archived/expired rows and isolating tenants."""
     namespace_pred = (
         Memory.namespace_id == namespace_ids[0]
         if len(namespace_ids) == 1
         else Memory.namespace_id.in_(namespace_ids)
     )
+    application_pred = (
+        Memory.application_id == application_ids[0]
+        if len(application_ids) == 1
+        else Memory.application_id.in_(application_ids)
+    )
     predicates: list[ColumnElement[bool]] = [
-        Memory.application_id == application_id,
+        application_pred,
         namespace_pred,
         Memory.archived_at.is_(None),
         or_(Memory.expires_at.is_(None), Memory.expires_at > now),
@@ -394,7 +400,7 @@ async def list_memories_for_agent(
         return [], 0
 
     predicates = build_active_memory_predicates(
-        application_id=agent.application_id,
+        application_ids=[agent.application_id],
         namespace_ids=readable_ns_ids,
         now=datetime.now(UTC),
         subject_id=subject_id,

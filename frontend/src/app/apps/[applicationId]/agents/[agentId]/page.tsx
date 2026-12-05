@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { type FormEvent, Suspense, useCallback, useEffect, useState } from "react";
 
+import { AuthenticatedShell } from "@/components/authenticated-shell";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   ApiClientError,
   createAgentApiKey,
@@ -34,10 +36,17 @@ export default function AgentDetailPage() {
         </main>
       }
     >
-      <AgentDetailContent />
+      <AuthenticatedShell>
+        {() => <AgentDetailContent />}
+      </AuthenticatedShell>
     </Suspense>
   );
 }
+
+type PendingAction =
+  | { kind: "delete-agent" }
+  | { kind: "revoke-permission"; namespaceId: string; namespaceName: string }
+  | { kind: "revoke-key"; keyId: string; keyName: string };
 
 function AgentDetailContent() {
   const params = useParams<{ applicationId: string; agentId: string }>();
@@ -52,6 +61,8 @@ function AgentDetailContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [isActionBusy, setIsActionBusy] = useState(false);
 
   // Agent settings
   const [agentName, setAgentName] = useState("");
@@ -249,6 +260,25 @@ function AgentDetailContent() {
     }
   }
 
+  async function confirmPendingAction() {
+    if (!pendingAction) {
+      return;
+    }
+    setIsActionBusy(true);
+    try {
+      if (pendingAction.kind === "delete-agent") {
+        await handleDeleteAgent();
+      } else if (pendingAction.kind === "revoke-permission") {
+        await handleRevokePermission(pendingAction.namespaceId);
+      } else {
+        await handleRevokeKey(pendingAction.keyId);
+      }
+    } finally {
+      setIsActionBusy(false);
+      setPendingAction(null);
+    }
+  }
+
   async function handleCopyRawKey() {
     if (!oneTimeRawKey || typeof navigator === "undefined" || !navigator.clipboard) {
       return;
@@ -308,7 +338,7 @@ function AgentDetailContent() {
         </div>
         <button
           type="button"
-          onClick={handleDeleteAgent}
+          onClick={() => setPendingAction({ kind: "delete-agent" })}
           className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
         >
           Delete agent
@@ -485,7 +515,13 @@ function AgentDetailContent() {
                     {isAssigned && (
                       <button
                         type="button"
-                        onClick={() => handleRevokePermission(ns.id)}
+                        onClick={() =>
+                          setPendingAction({
+                            kind: "revoke-permission",
+                            namespaceId: ns.id,
+                            namespaceName: ns.name,
+                          })
+                        }
                         className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                       >
                         Revoke
@@ -628,7 +664,13 @@ function AgentDetailContent() {
                   {!isRevoked && (
                     <button
                       type="button"
-                      onClick={() => handleRevokeKey(apiKey.id)}
+                      onClick={() =>
+                        setPendingAction({
+                          kind: "revoke-key",
+                          keyId: apiKey.id,
+                          keyName: apiKey.name,
+                        })
+                      }
                       className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                     >
                       Revoke key
@@ -640,6 +682,35 @@ function AgentDetailContent() {
           </ul>
         )}
       </section>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction?.kind === "delete-agent"
+            ? "Delete agent"
+            : pendingAction?.kind === "revoke-permission"
+              ? "Revoke namespace permission"
+              : "Revoke API key"
+        }
+        message={
+          pendingAction?.kind === "delete-agent"
+            ? `Permanently delete agent "${agent.name}" and revoke all of its API keys? This cannot be undone.`
+            : pendingAction?.kind === "revoke-permission"
+              ? `Revoke all namespace permissions for "${pendingAction.namespaceName}"? The agent will immediately lose access.`
+              : `Revoke API key "${pendingAction?.keyName}"? Any service using it will fail authentication immediately.`
+        }
+        confirmLabel={
+          pendingAction?.kind === "revoke-key" ? "Revoke key" : "Confirm"
+        }
+        destructive={pendingAction?.kind !== "revoke-permission"}
+        isBusy={isActionBusy}
+        onConfirm={() => void confirmPendingAction()}
+        onCancel={() => {
+          if (!isActionBusy) {
+            setPendingAction(null);
+          }
+        }}
+      />
     </main>
   );
 }

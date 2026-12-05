@@ -1,21 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useState } from "react";
 
-import {
-  ApiClientError,
-  createApplication,
-  getMe,
-  listApplications,
-  logout,
-} from "@/lib/api-client";
-import type { Application, User } from "@/lib/types";
+import { AuthenticatedShell } from "@/components/authenticated-shell";
+import { ApiClientError, createApplication, listApplications } from "@/lib/api-client";
+import type { Application } from "@/lib/types";
 
 export default function ApplicationsPage() {
-  const router = useRouter();
-  const [user, setUser] = useState<User | null>(null);
+  return (
+    <AuthenticatedShell>{() => <ApplicationsContent />}</AuthenticatedShell>
+  );
+}
+
+function ApplicationsContent() {
   const [applications, setApplications] = useState<Application[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -26,9 +24,8 @@ export default function ApplicationsPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    Promise.all([getMe(controller.signal), listApplications(controller.signal)])
-      .then(([session, apps]) => {
-        setUser(session.user);
+    listApplications(controller.signal)
+      .then((apps) => {
         setApplications(apps.items);
         setError(null);
       })
@@ -36,11 +33,7 @@ export default function ApplicationsPage() {
         if (err instanceof DOMException && err.name === "AbortError") {
           return;
         }
-        if (err instanceof ApiClientError && err.status === 401) {
-          setUser(null);
-        } else {
-          setError(err instanceof ApiClientError ? err.detail : "Failed to load applications.");
-        }
+        setError(err instanceof ApiClientError ? err.detail : "Failed to load applications.");
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -69,16 +62,6 @@ export default function ApplicationsPage() {
     }
   }
 
-  async function handleLogout() {
-    setError(null);
-    try {
-      await logout();
-      router.push("/login");
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.detail : "Unable to sign out.");
-    }
-  }
-
   if (isLoading) {
     return (
       <main className="mx-auto w-full max-w-4xl px-6 py-12">
@@ -87,56 +70,18 @@ export default function ApplicationsPage() {
     );
   }
 
-  if (!user) {
-    return (
-      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-12">
-        <div className="rounded-xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-          <h1 className="text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
-            Authentication required
-          </h1>
-          <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
-            Sign in to manage applications, namespaces, agents, and API keys.
-          </p>
-          <div className="mt-6 flex gap-3">
-            <Link
-              href="/login"
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
-            >
-              Sign in
-            </Link>
-            <Link
-              href="/register"
-              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-900"
-            >
-              Create account
-            </Link>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
   return (
     <main className="mx-auto w-full max-w-4xl space-y-8 px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-6 dark:border-zinc-800">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-            Control Plane
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Applications
-          </h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Signed in as <span className="font-medium">{user.email}</span>
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="rounded-lg border border-zinc-300 px-3.5 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
-        >
-          Sign out
-        </button>
+      <header className="border-b border-zinc-200 pb-6 dark:border-zinc-800">
+        <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+          Control Plane
+        </p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+          Applications
+        </h1>
+        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+          Isolated tenants containing namespaces, agents, API keys, and memories.
+        </p>
       </header>
 
       {error && (

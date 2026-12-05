@@ -154,3 +154,144 @@ export interface CreateApiKeyInput {
   name: string;
   expires_at?: string | null;
 }
+
+export interface DashboardActivityItem {
+  id: string;
+  created_at: string;
+  application_id: string;
+  application_name: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  method: string;
+  path: string;
+  status_code: number;
+  latency_ms: number;
+}
+
+export interface DashboardSummary {
+  applications: number;
+  namespaces: number;
+  agents: number;
+  active_agents: number;
+  memories: number;
+  api_keys: number;
+  requests_24h: number;
+  errors_24h: number;
+  avg_latency_ms_24h: number | null;
+  recent_activity: DashboardActivityItem[];
+}
+
+export type MemoryBrowseStatus = "all" | "active" | "expired" | "archived";
+
+export interface ControlMemory {
+  id: string;
+  application_id: string;
+  application_name: string;
+  namespace_id: string;
+  namespace_name: string;
+  created_by_agent_id: string | null;
+  subject_id: string | null;
+  content: string;
+  metadata: Record<string, unknown>;
+  tags: string[];
+  importance_score: number;
+  version: number;
+  expires_at: string | null;
+  archived_at: string | null;
+  is_expired: boolean;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ControlMemoryListResponse {
+  items: ControlMemory[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface BrowseMemoriesParams {
+  application_id?: string;
+  namespace_id?: string;
+  subject_id?: string;
+  tags?: string;
+  status?: MemoryBrowseStatus;
+  created_after?: string;
+  created_before?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ControlMemorySearchRequest {
+  query: string;
+  application_id?: string | null;
+  namespace_id?: string | null;
+  subject_id?: string | null;
+  tags?: string[] | null;
+  created_after?: string | null;
+  created_before?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MemorySearchResultItem {
+  memory_id: string;
+  namespace_id: string;
+  subject_id: string | null;
+  content: string;
+  metadata: Record<string, unknown>;
+  tags: string[];
+  importance_score: number;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+  relevance_score: number;
+}
+
+export interface MemorySearchResponse {
+  query: string;
+  items: MemorySearchResultItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface UsageLogItem {
+  id: string;
+  created_at: string;
+  application_id: string;
+  application_name: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  method: string;
+  path: string;
+  status_code: number;
+  latency_ms: number;
+}
+
+export interface UsageLogListResponse {
+  items: UsageLogItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface UsageSummary {
+  total_requests: number;
+  error_count: number;
+  avg_latency_ms: number | null;
+}
+
+export interface UsageLogsParams {
+  application_id?: string;
+  agent_id?: string;
+  status?: string;
+  created_after?: string;
+  created_before?: string;
+  limit?: number;
+  offset?: number;
+}

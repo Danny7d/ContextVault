@@ -15,10 +15,16 @@ export default function Home() {
 
         <div className="flex flex-wrap gap-3">
           <Link
-            href="/apps"
+            href="/dashboard"
             className="rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
           >
-            Open Control Plane
+            Open Dashboard
+          </Link>
+          <Link
+            href="/docs"
+            className="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-900"
+          >
+            Integration Guide
           </Link>
           <Link
             href="/login"

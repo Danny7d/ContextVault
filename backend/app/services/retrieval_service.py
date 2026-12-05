@@ -139,30 +139,22 @@ def _row_to_candidate(row: Any) -> CandidateRecord:
     )
 
 
-async def search_memories_for_agent(
+async def execute_hybrid_search(
     db: AsyncSession,
     *,
     settings: Settings,
     embedding_provider: EmbeddingProvider,
-    agent: Agent,
+    application_ids: Sequence[uuid.UUID],
+    namespace_ids: Sequence[uuid.UUID],
     payload: MemorySearchRequest,
+    log_context: str,
 ) -> MemorySearchResponse:
-    """Execute bounded pgvector + PostgreSQL FTS retrieval and fuse with RRF."""
-    # Capture scalar identifiers up front so releasing the read transaction before
-    # calling the external embedding provider never triggers detached/expired reads.
-    application_id = agent.application_id
-    agent_id = agent.id
-
-    readable_ns_ids = await resolve_readable_namespace_ids(
-        db,
-        agent=agent,
-        namespace_id=payload.namespace_id,
-    )
-    # Close the read-only auth transaction before external network I/O so no DB
-    # connection or transaction is held open while generating the query embedding.
+    """Run bounded pgvector + PostgreSQL FTS retrieval fused with RRF over an explicit scope."""
+    # Close any read transaction before external network I/O so no DB connection
+    # or transaction is held open while generating the query embedding.
     await db.rollback()
 
-    if not readable_ns_ids:
+    if not application_ids or not namespace_ids:
         return MemorySearchResponse(
             query=payload.query,
             items=[],
@@ -179,8 +171,8 @@ async def search_memories_for_agent(
     ef_search = max(settings.HYBRID_SEARCH_HNSW_EF_SEARCH, vector_limit)
 
     predicates = build_active_memory_predicates(
-        application_id=application_id,
-        namespace_ids=readable_ns_ids,
+        application_ids=list(application_ids),
+        namespace_ids=list(namespace_ids),
         now=datetime.now(UTC),
         subject_id=payload.subject_id,
         tags=payload.tags,
@@ -256,8 +248,8 @@ async def search_memories_for_agent(
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.warning(
-            "Hybrid memory retrieval database failure agent_id=%s error_type=%s",
-            agent_id,
+            "Hybrid memory retrieval database failure scope=%s error_type=%s",
+            log_context,
             type(exc).__name__,
         )
         raise MemorySearchStorageError("Memory search failed due to a storage error") from exc
@@ -306,8 +298,8 @@ async def search_memories_for_agent(
     ]
 
     logger.info(
-        "Hybrid search agent_id=%s vec=%s lex=%s fused=%s returned=%s",
-        agent_id,
+        "Hybrid search scope=%s vec=%s lex=%s fused=%s returned=%s",
+        log_context,
         len(vector_candidates),
         len(lexical_candidates),
         total,
@@ -321,4 +313,32 @@ async def search_memories_for_agent(
         limit=payload.limit,
         offset=payload.offset,
         has_more=(payload.offset + len(items)) < total,
+    )
+
+
+async def search_memories_for_agent(
+    db: AsyncSession,
+    *,
+    settings: Settings,
+    embedding_provider: EmbeddingProvider,
+    agent: Agent,
+    payload: MemorySearchRequest,
+) -> MemorySearchResponse:
+    """Execute bounded pgvector + PostgreSQL FTS retrieval and fuse with RRF."""
+    # Capture scalar identifiers up front so releasing the read transaction before
+    # calling the external embedding provider never triggers detached/expired reads.
+    readable_ns_ids = await resolve_readable_namespace_ids(
+        db,
+        agent=agent,
+        namespace_id=payload.namespace_id,
+    )
+
+    return await execute_hybrid_search(
+        db,
+        settings=settings,
+        embedding_provider=embedding_provider,
+        application_ids=[agent.application_id],
+        namespace_ids=readable_ns_ids,
+        payload=payload,
+        log_context=f"agent_id={agent.id}",
     )

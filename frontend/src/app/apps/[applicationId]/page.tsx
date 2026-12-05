@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { type FormEvent, Suspense, useEffect, useState } from "react";
 
+import { AuthenticatedShell } from "@/components/authenticated-shell";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   ApiClientError,
   createAgent,
@@ -29,10 +31,17 @@ export default function ApplicationDetailPage() {
         </main>
       }
     >
-      <ApplicationDetailContent />
+      <AuthenticatedShell>
+        {() => <ApplicationDetailContent />}
+      </AuthenticatedShell>
     </Suspense>
   );
 }
+
+type PendingDelete =
+  | { kind: "application" }
+  | { kind: "namespace"; id: string; name: string }
+  | { kind: "agent"; id: string; name: string };
 
 function ApplicationDetailContent() {
   const params = useParams<{ applicationId: string }>();
@@ -45,6 +54,8 @@ function ApplicationDetailContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Application edit form
   const [appName, setAppName] = useState("");
@@ -117,13 +128,38 @@ function ApplicationDetailContent() {
     }
   }
 
-  async function handleDeleteApp() {
+  async function confirmPendingDelete() {
+    if (!pendingDelete) {
+      return;
+    }
     setError(null);
+    setStatusMessage(null);
+    setIsDeleting(true);
     try {
-      await deleteApplication(applicationId);
-      router.push("/apps");
+      if (pendingDelete.kind === "application") {
+        await deleteApplication(applicationId);
+        router.push("/apps");
+        return;
+      }
+      if (pendingDelete.kind === "namespace") {
+        await deleteNamespace(pendingDelete.id);
+        setNamespaces((prev) => prev.filter((item) => item.id !== pendingDelete.id));
+        setStatusMessage("Namespace deleted.");
+      } else {
+        await deleteAgent(pendingDelete.id);
+        setAgents((prev) => prev.filter((item) => item.id !== pendingDelete.id));
+        setStatusMessage("Agent deleted.");
+      }
+      setPendingDelete(null);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.detail : "Unable to delete application.");
+      setError(
+        err instanceof ApiClientError
+          ? err.detail
+          : "Unable to complete the delete operation.",
+      );
+      setPendingDelete(null);
+    } finally {
+      setIsDeleting(false);
     }
   }
 
@@ -175,18 +211,6 @@ function ApplicationDetailContent() {
     }
   }
 
-  async function handleDeleteNamespace(namespaceId: string) {
-    setError(null);
-    setStatusMessage(null);
-    try {
-      await deleteNamespace(namespaceId);
-      setNamespaces((prev) => prev.filter((item) => item.id !== namespaceId));
-      setStatusMessage("Namespace deleted.");
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.detail : "Unable to delete namespace.");
-    }
-  }
-
   async function handleCreateAgent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
@@ -221,18 +245,6 @@ function ApplicationDetailContent() {
       );
     } catch (err) {
       setError(err instanceof ApiClientError ? err.detail : "Unable to update agent status.");
-    }
-  }
-
-  async function handleDeleteAgent(agentId: string) {
-    setError(null);
-    setStatusMessage(null);
-    try {
-      await deleteAgent(agentId);
-      setAgents((prev) => prev.filter((item) => item.id !== agentId));
-      setStatusMessage("Agent deleted.");
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.detail : "Unable to delete agent.");
     }
   }
 
@@ -273,7 +285,7 @@ function ApplicationDetailContent() {
         </div>
         <button
           type="button"
-          onClick={handleDeleteApp}
+          onClick={() => setPendingDelete({ kind: "application" })}
           className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
         >
           Delete application
@@ -511,7 +523,9 @@ function ApplicationDetailContent() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteNamespace(ns.id)}
+                        onClick={() =>
+                          setPendingDelete({ kind: "namespace", id: ns.id, name: ns.name })
+                        }
                         className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                       >
                         Delete
@@ -637,7 +651,9 @@ function ApplicationDetailContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDeleteAgent(agent.id)}
+                    onClick={() =>
+                      setPendingDelete({ kind: "agent", id: agent.id, name: agent.name })
+                    }
                     className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
                   >
                     Delete
@@ -648,6 +664,33 @@ function ApplicationDetailContent() {
           </ul>
         )}
       </section>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={
+          pendingDelete?.kind === "application"
+            ? "Delete application"
+            : pendingDelete?.kind === "namespace"
+              ? "Delete namespace"
+              : "Delete agent"
+        }
+        message={
+          pendingDelete?.kind === "application"
+            ? `Permanently delete "${application.name}" and all of its namespaces, agents, API keys, and memories? This cannot be undone.`
+            : pendingDelete?.kind === "namespace"
+              ? `Permanently delete namespace "${pendingDelete.name}" and all memories inside it? This cannot be undone.`
+              : `Permanently delete agent "${pendingDelete?.name}" and revoke all of its API keys? This cannot be undone.`
+        }
+        confirmLabel="Delete"
+        destructive
+        isBusy={isDeleting}
+        onConfirm={() => void confirmPendingDelete()}
+        onCancel={() => {
+          if (!isDeleting) {
+            setPendingDelete(null);
+          }
+        }}
+      />
     </main>
   );
 }
