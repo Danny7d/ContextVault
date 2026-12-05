@@ -6,6 +6,7 @@ from app.api.v1.apps import router as apps_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.keys import agent_keys_router
 from app.api.v1.keys import router as keys_router
+from app.api.v1.memories import router as memories_router
 from app.api.v1.namespaces import app_namespaces_router
 from app.api.v1.namespaces import router as namespaces_router
 
@@ -18,3 +19,4 @@ v1_router.include_router(app_agents_router)
 v1_router.include_router(agents_router)
 v1_router.include_router(agent_keys_router)
 v1_router.include_router(keys_router)
+v1_router.include_router(memories_router)

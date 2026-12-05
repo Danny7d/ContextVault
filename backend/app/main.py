@@ -67,9 +67,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 latency_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
                 await record_api_usage_log(
                     session_factory,
-                    application_id=agent_ctx.application.id,
-                    agent_id=agent_ctx.agent.id,
-                    api_key_id=agent_ctx.api_key.id,
+                    application_id=agent_ctx.application_id,
+                    agent_id=agent_ctx.agent_id,
+                    api_key_id=agent_ctx.api_key_id,
                     method=request.method,
                     path=request.url.path,
                     status_code=response_status,

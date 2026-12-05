@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -66,7 +65,6 @@ async def authenticate_agent_api_key(
     for candidate in candidates:
         if verify_api_key_digest(raw_api_key, expected_digest=candidate.key_hash, pepper=pepper):
             matched_key = candidate
-            break
 
     if matched_key is None:
         raise InvalidApiKeyError("Invalid API key")
@@ -160,5 +158,5 @@ async def record_api_usage_log(
                 )
             )
             await log_session.commit()
-    except SQLAlchemyError as exc:
+    except Exception as exc:
         logger.warning("Failed to persist api_usage_log entry: %s", exc)

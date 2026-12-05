@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass
 from typing import Annotated
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from app.services.auth_service import (
     InvalidSessionError,
     resolve_active_session,
 )
+from app.services.embedding_service import EmbeddingProvider, get_embedding_provider
 from app.services.machine_auth_service import (
     InvalidApiKeyError,
     RateLimitStatus,
@@ -38,12 +40,23 @@ class AgentContext:
     application: Application
     agent: Agent
     api_key: ApiKey
+    application_id: uuid.UUID
+    agent_id: uuid.UUID
+    api_key_id: uuid.UUID
     rate_limit: RateLimitStatus | None = None
 
 
 def get_request_settings(request: Request) -> Settings:
     """Retrieve active Settings attached to FastAPI application state."""
     return request.app.state.settings
+
+
+def get_request_embedding_provider(request: Request) -> EmbeddingProvider:
+    """Return app-level embedding provider override if set, else construct from settings."""
+    override = getattr(request.app.state, "embedding_provider", None)
+    if override is not None:
+        return override
+    return get_embedding_provider(get_request_settings(request))
 
 
 def set_auth_cookies(
@@ -265,7 +278,14 @@ async def get_agent_context(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    agent_ctx = AgentContext(application=application, agent=agent, api_key=api_key)
+    agent_ctx = AgentContext(
+        application=application,
+        agent=agent,
+        api_key=api_key,
+        application_id=application.id,
+        agent_id=agent.id,
+        api_key_id=api_key.id,
+    )
     request.state.agent_auth_context = agent_ctx
 
     rate_limit: RateLimitStatus | None = None
@@ -293,6 +313,9 @@ async def get_agent_context(
         application=application,
         agent=agent,
         api_key=api_key,
+        application_id=agent_ctx.application_id,
+        agent_id=agent_ctx.agent_id,
+        api_key_id=agent_ctx.api_key_id,
         rate_limit=rate_limit,
     )
     request.state.agent_auth_context = final_ctx

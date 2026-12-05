@@ -25,6 +25,12 @@ from app.schemas.auth import (
     UserRegisterRequest,
     UserResponse,
 )
+from app.schemas.memory import (
+    MemoryCreateRequest,
+    MemoryListResponse,
+    MemoryResponse,
+    MemoryUpdateRequest,
+)
 from app.schemas.namespace import (
     NamespaceCreateRequest,
     NamespaceListResponse,
@@ -50,6 +56,10 @@ __all__ = [
     "ApplicationUpdateRequest",
     "AuthSessionResponse",
     "LogoutResponse",
+    "MemoryCreateRequest",
+    "MemoryListResponse",
+    "MemoryResponse",
+    "MemoryUpdateRequest",
     "NamespaceCreateRequest",
     "NamespaceListResponse",
     "NamespaceResponse",

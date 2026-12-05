@@ -135,6 +135,81 @@ Machine responses include fixed-window rate-limit headers (`X-RateLimit-Limit`, 
 - `GET /v1/agents/me` (Bearer API key required) -> `200 OK` (`AgentMeResponse`)
   - Returns `agent_id`, `application_id`, `agent_name`, `api_key_id`, `key_prefix`, and explicit `permissions`.
 
+### Memories (`/v1/memories`)
+
+Machine data-plane endpoints authenticate exclusively via `Authorization: Bearer cv_live_<prefix>_<secret>` (`CurrentAgent`). Human session cookies are rejected (`401 Unauthorized`).
+
+Every operation enforces:
+1. Valid, non-revoked, non-expired API key and `agent.is_active = true`.
+2. Namespace belongs to `agent.application_id` (cross-application namespaces/memories return `404 Not Found` to prevent cross-tenant enumeration).
+3. Explicit `agent_namespace_permissions` grant for the operation (`can_read`, `can_write`, or `can_delete`; missing grants return `403 Forbidden`).
+
+Responses (`MemoryResponse`) **never** return embedding vectors, API key hashes, or internal fields:
+
+```json
+{
+  "id": "uuid",
+  "application_id": "uuid",
+  "namespace_id": "uuid",
+  "created_by_agent_id": "uuid",
+  "subject_id": "cust_12345",
+  "content": "Customer prefers email communication.",
+  "metadata": { "source": "support_conversation" },
+  "tags": ["communication", "preference"],
+  "importance_score": 0.8,
+  "version": 1,
+  "expires_at": null,
+  "created_at": "2026-12-05T00:00:00Z",
+  "updated_at": "2026-12-05T00:00:00Z"
+}
+```
+
+#### `POST /v1/memories`
+Ingests a memory into an authorized namespace (`can_write`) and synchronously generates and persists its 1536-dim `pgvector` embedding in a single atomic transaction.
+
+- **Optional Header:** `Idempotency-Key` (1–255 chars, scoped per authenticated `agent_id`).
+  - Replaying the same key + identical canonical payload returns the original `201 Created` response with `X-Idempotency-Replayed: true` without re-embedding or inserting a duplicate memory.
+  - Reusing the same key with a different payload returns `409 Conflict`.
+  - Simultaneous duplicate in-flight requests return `409 Conflict` with `Retry-After: 1`.
+  - Failed attempts (including embedding timeouts/errors) roll back the memory transaction and release the `in_progress` lock so safe retries succeed.
+  - Completed idempotency records expire after `IDEMPOTENCY_TTL_HOURS` (default `24`).
+- **Validation Rules:**
+  - `application_id` and `created_by_agent_id` are always derived from `CurrentAgent` (client-supplied values are ignored).
+  - `content`: required, non-blank, max `MEMORY_MAX_CONTENT_LENGTH` chars (default `32768`).
+  - `subject_id`: optional, non-blank after strip, max `255` chars, no control characters.
+  - `metadata`: JSON object (`dict`), keys non-empty <= 128 chars, serialized UTF-8 size <= 16,384 bytes, finite JSON values only.
+  - `tags`: list of non-blank strings, deduplicated preserving order, max `32` tags, each <= `64` chars.
+  - `importance_score`: finite float in `[0.0, 1.0]` (default `0.5`).
+  - `expires_at`: optional timezone-aware timestamp strictly in the future (normalized to UTC).
+- **Error Responses:** `401`, `403`, `404`, `409` (idempotency conflict/in-progress), `422` (validation), `429` (rate limit), `503` (embedding provider unavailable), `504` (embedding timeout).
+
+#### `GET /v1/memories`
+Lists active, non-expired (`archived_at IS NULL AND (expires_at IS NULL OR expires_at > now())`) memories across namespaces where the agent has `can_read`.
+
+- **Query Parameters:**
+  - `namespace_id` (UUID, optional): validates ownership (`404` if missing/other app) and `can_read` (`403` if denied).
+  - `subject_id` (string, optional): exact match for customer/entity isolation.
+  - `tags` (repeated or comma-separated strings, optional): matches memories containing all specified tags (`@>`).
+  - `created_after`, `created_before`, `expires_before` (timezone-aware ISO-8601 datetimes, optional; naive timestamps return `422`). `expires_before` filters non-expired memories with `expires_at IS NOT NULL AND expires_at <= expires_before`.
+  - `limit` (1–100, default `20`), `offset` (>= 0, default `0`).
+- **Ordering & Pagination:** Deterministic ordering by `(created_at DESC, id DESC)`. Returns `{"items": [...], "total": int, "limit": int, "offset": int, "has_more": bool}`.
+
+#### `GET /v1/memories/{memory_id}`
+Retrieves a single active, non-expired memory (`can_read`). Returns `403` if the agent lacks `can_read` on the memory's namespace, or `404` if nonexistent, cross-tenant, expired, or archived.
+
+#### `PATCH /v1/memories/{memory_id}`
+Updates mutable fields (`content`, `metadata`, `tags`, `importance_score`, `expires_at`, plus optional `expected_version` for optimistic concurrency control) on an active, non-expired memory (`can_write`).
+
+- Rejects empty patches, `null` for non-nullable fields (`content`, `metadata`, `tags`, `importance_score`), and immutable fields (`id`, `application_id`, `namespace_id`, `created_by_agent_id`, `version`, `created_at`, `updated_at`) with `422`. `expires_at: null` clears expiration.
+- Re-embeds `content` **only** when `content` actually changes; metadata/tag/importance/expiry-only updates skip the embedding provider.
+- Uses PostgreSQL `FOR UPDATE` row locking and increments `version` atomically; returns `409 Conflict` when `expected_version` does not match.
+
+#### `DELETE /v1/memories/{memory_id}`
+Hard-deletes a memory (`can_delete`) and cascades deletion to `memory_embeddings` (`ON DELETE CASCADE`). Returns `204 No Content`, `403` if lacking `can_delete`, or `404` if missing or owned by another application. (Soft deletion is not used in MVP.)
+
+#### Future Archival Handling (Deferred)
+The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
+
 ## Production Deployment Arrangement
 
 1. **Recommended (Same-Site Subdomains):**

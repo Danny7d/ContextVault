@@ -62,9 +62,14 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "text-embedding-3-small"
     EMBEDDING_MODEL_VERSION: str = "1"
     EMBEDDING_DIMENSIONS: int = Field(default=1536, ge=1, le=2000)
+    EMBEDDING_BASE_URL: str = "https://api.openai.com/v1"
     EMBEDDING_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
     EMBEDDING_READ_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=120.0)
     EMBEDDING_API_KEY: SecretStr | None = None
+
+    # Memory lifecycle & idempotency (ADR-007)
+    MEMORY_MAX_CONTENT_LENGTH: int = Field(default=32768, ge=1, le=1000000)
+    IDEMPOTENCY_TTL_HOURS: int = Field(default=24, ge=1, le=720)
 
     # Optional / deferred
     REDIS_URL: str | None = None

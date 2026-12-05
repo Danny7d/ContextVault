@@ -42,7 +42,7 @@
 - **Context:** Network retries on memory ingestion must be safe without colliding with semantic duplicate detection or leaking stale responses.
 - **Decision:** Scope `idempotency_keys` to `(agent_id, idempotency_key)` with `request_hash` (SHA-256 of canonical method, path, and body), `status` (`in_progress` | `completed`), `status_code`, `response_body`, and `expires_at` (e.g. 24h TTL):
   - **Conflicting request hash:** Same `(agent_id, idempotency_key)` with a different `request_hash` returns `409 Conflict`.
-  - **Concurrent in-flight requests:** Atomically claim the key as `in_progress` (`INSERT ... ON CONFLICT DO NOTHING`); a concurrent request hitting an active `in_progress` key returns `409 Conflict` (`Retry-After` or clear in-progress error) so duplicate embeddings are never generated. Failed/crashed attempts remove or release the `in_progress` lock so safe retries succeed.
+  - **Concurrent in-flight requests:** Atomically claim the key via PostgreSQL `INSERT ... ON CONFLICT (agent_id, idempotency_key) DO UPDATE ... WHERE expires_at <= now() RETURNING id` with `status = 'in_progress'` and a short-lived 5-minute lease; a concurrent request hitting an active `in_progress` key returns `409 Conflict` (`Retry-After: 1`) so duplicate embeddings are never generated. Failed attempts roll back and delete the `in_progress` lock so safe retries succeed, and completed responses extend `expires_at` to `IDEMPOTENCY_TTL_HOURS` (default `24h`).
   - **Expired keys:** Rows with `expires_at <= now()` are treated as expired—replaced atomically on reuse and purged periodically.
 
 ## ADR-008: Opaque Server-Side Human Sessions, Argon2id, and Session-Bound CSRF
@@ -94,3 +94,12 @@
 - **Trade-offs:**
   - *Pros:* Zero extra infrastructure, row-lock atomicity under concurrent requests, and consistent single-database operations.
   - *Cons:* Adds one fast upsert per machine request and accumulates historical window rows in `agent_rate_limit_windows` until periodic pruning or a future Redis migration is needed at high scale.
+
+## ADR-013: Synchronous Memory Lifecycle, Row-Locked Updates, Hard Delete MVP, and Deferred Archival
+- **Status:** Accepted
+- **Context:** `PATCH /v1/memories/{memory_id}` can modify metadata-only fields or `content` (which requires re-embedding) under concurrent agent writes, while `DELETE /v1/memories/{memory_id}` needs clear MVP semantics without prematurely implementing archival workflows.
+- **Decision:**
+  - Add a monotonic `version` integer column (`server_default=1`) on `memories` to support optional client `expected_version` optimistic concurrency checks (`409 Conflict` on mismatch).
+  - Compute external embeddings *before* acquiring PostgreSQL `SELECT ... FOR UPDATE` row locks (with `populate_existing=True`) so database connections are not held open across network I/O, while serializing concurrent mutations cleanly and keeping `content` and `memory_embeddings` strictly synchronized.
+  - Use hard deletion (`204 No Content`) with `ON DELETE CASCADE` to `memory_embeddings` for `DELETE /v1/memories/{memory_id}` in MVP.
+  - Reserve `memories.archived_at` for a future archival batch: all normal read/update queries already enforce `archived_at IS NULL`, and future archival/restoration endpoints will operate via explicit flags rather than altering default read visibility.
