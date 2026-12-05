@@ -32,13 +32,13 @@ function StatCard({
   value: string;
   hint?: string;
   icon?: React.ComponentType<{ className?: string }>;
-  accent?: "indigo" | "red";
+  accent?: "teal" | "red";
 }) {
   const iconWrap =
     accent === "red"
       ? "bg-red-100 text-red-600 dark:bg-red-950 dark:text-red-400"
-      : accent === "indigo"
-        ? "bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300"
+      : accent === "teal"
+        ? "bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300"
         : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400";
   return (
     <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950">
@@ -149,7 +149,7 @@ export default function DashboardPage() {
       <SiteHeader user={user} />
       <main className="mx-auto w-full max-w-6xl space-y-8 px-6 py-10">
         <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
             <LayoutDashboard className="h-5.5 w-5.5" />
           </span>
           <div>
@@ -182,7 +182,7 @@ export default function DashboardPage() {
                 hint={`${summary.active_agents} active`}
                 icon={Bot}
               />
-              <StatCard label="Memories" value={String(summary.memories)} icon={Database} accent="indigo" />
+              <StatCard label="Memories" value={String(summary.memories)} icon={Database} accent="teal" />
               <StatCard label="API keys" value={String(summary.api_keys)} icon={KeyRound} />
             </section>
 
@@ -221,7 +221,7 @@ export default function DashboardPage() {
                 </h2>
                 <Link
                   href="/activity"
-                  className="text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+                  className="text-sm font-medium text-teal-600 hover:text-teal-500 dark:text-teal-400"
                 >
                   View all
                 </Link>
@@ -235,7 +235,7 @@ export default function DashboardPage() {
                   </p>
                   <Link
                     href="/docs"
-                    className="text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+                    className="text-sm font-medium text-teal-600 hover:text-teal-500 dark:text-teal-400"
                   >
                     See the integration guide →
                   </Link>
