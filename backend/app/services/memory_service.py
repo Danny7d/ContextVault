@@ -233,7 +233,7 @@ async def create_memory_for_agent(
             return replayed, True
 
     try:
-        vector = await embedding_provider.embed_text(payload.content)
+        vector = await embedding_provider.embed_text(payload.content, task_type="document")
 
         memory = Memory(
             application_id=agent.application_id,
@@ -537,7 +537,7 @@ async def update_memory_for_agent(
     new_vector: list[float] | None = None
     if content_changed:
         assert payload.content is not None
-        new_vector = await embedding_provider.embed_text(payload.content)
+        new_vector = await embedding_provider.embed_text(payload.content, task_type="document")
 
     # Acquire a PostgreSQL row lock for the atomic update to prevent lost updates
     # and keep content + embedding strictly synchronized under concurrency.
@@ -558,7 +558,7 @@ async def update_memory_for_agent(
         and new_vector is None
     ):
         await db.rollback()
-        new_vector = await embedding_provider.embed_text(payload.content)
+        new_vector = await embedding_provider.embed_text(payload.content, task_type="document")
         locked = await _lock_active_memory(
             db,
             memory_id=memory_id,

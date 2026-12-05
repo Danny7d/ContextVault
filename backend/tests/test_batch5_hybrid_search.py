@@ -48,7 +48,7 @@ class SemanticFakeEmbeddingProvider:
         vec[axis % self.dimensions] = 1.0
         return vec
 
-    async def embed_text(self, text_value: str) -> list[float]:
+    async def embed_text(self, text_value: str, *, task_type: str = "document") -> list[float]:
         self.calls.append(text_value)
         if self.fail_with is not None:
             raise self.fail_with

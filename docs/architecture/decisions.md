@@ -115,3 +115,13 @@
 - **Trade-offs & Limitations:**
   - *Pros:* Zero extra search infrastructure (no Elasticsearch/Redis), exact tenant/subject permission enforcement inside both legs, deterministic bounded latency, and model-version isolation.
   - *Cons:* Pagination (`total`, `has_more`) applies to the bounded fused candidate pool rather than an exhaustive full-table count; very high-scale selective tenant/subject filtering may later warrant partial/partitioned HNSW indexes or `memory_embeddings` tenant denormalization.
+
+## ADR-015: Pluggable Embedding Providers (OpenAI + Google Gemini) Behind a Shared Protocol
+- **Status:** Accepted
+- **Context:** Deployment environments may lack OpenAI billing. Embeddings must remain a single 1,536-dim `vector(1536)` space per `(provider, model, model_version)` tuple without mixing incompatible vector spaces.
+- **Decision:**
+  - `EMBEDDING_PROVIDER` selects the provider (`openai` default, `gemini` supported); `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION`, `EMBEDDING_DIMENSIONS` (fixed at `1536`), and `EMBEDDING_API_KEY` are shared across providers. Unknown providers fail fast with `EmbeddingConfigurationError` — there is no silent fallback.
+  - `GeminiEmbeddingProvider` uses the official `google-genai` SDK (`client.aio.models.embed_content`) with `gemini-embedding-001` and `output_dimensionality=1536`, mapping document writes to `RETRIEVAL_DOCUMENT` and search queries to `RETRIEVAL_QUERY` task types via an optional `task_type` keyword on `EmbeddingProvider.embed_text` (providers without task-type support ignore it).
+  - Gemini errors map onto the existing contract: HTTP 429 → `EmbeddingRateLimitError`, other API/transport/server failures → `EmbeddingProviderError`, SDK timeouts → `EmbeddingTimeoutError`, and malformed/missing/wrong-dimension/non-finite vectors → `EmbeddingValidationError` via the shared `validate_embedding_vector`.
+  - `memory_embeddings` uniqueness and retrieval filtering on `(provider, model, model_version, dimensions)` already guarantee vectors from different models are never compared; switching providers requires re-embedding stored memories.
+- **Trade-offs:** The GenAI SDK exposes a single per-request timeout (mapped from `EMBEDDING_READ_TIMEOUT_SECONDS`); document/query task typing is a Gemini-only capability that other providers may adopt later.

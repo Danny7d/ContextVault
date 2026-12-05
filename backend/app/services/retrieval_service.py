@@ -164,7 +164,7 @@ async def execute_hybrid_search(
             has_more=False,
         )
 
-    query_vector = await embedding_provider.embed_text(payload.query)
+    query_vector = await embedding_provider.embed_text(payload.query, task_type="query")
 
     vector_limit = settings.HYBRID_SEARCH_VECTOR_CANDIDATES
     lexical_limit = settings.HYBRID_SEARCH_LEXICAL_CANDIDATES

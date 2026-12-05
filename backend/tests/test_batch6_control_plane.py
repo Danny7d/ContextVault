@@ -32,7 +32,7 @@ class FakeEmbeddingProvider:
         self.dimensions = dimensions
         self.calls: list[str] = []
 
-    async def embed_text(self, text_value: str) -> list[float]:
+    async def embed_text(self, text_value: str, *, task_type: str = "document") -> list[float]:
         self.calls.append(text_value)
         seed = (sum(ord(ch) for ch in text_value) % 97) + 1
         base = float(seed) / 100.0

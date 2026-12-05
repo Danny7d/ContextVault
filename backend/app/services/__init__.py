@@ -50,6 +50,7 @@ from app.services.embedding_service import (
     EmbeddingRateLimitError,
     EmbeddingTimeoutError,
     EmbeddingValidationError,
+    GeminiEmbeddingProvider,
     OpenAIEmbeddingProvider,
     get_embedding_provider,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "EmbeddingRateLimitError",
     "EmbeddingTimeoutError",
     "EmbeddingValidationError",
+    "GeminiEmbeddingProvider",
     "FusedCandidate",
     "IdempotencyConflictError",
     "InactiveAccountError",
