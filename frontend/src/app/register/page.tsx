@@ -40,7 +40,7 @@ export default function RegisterPage() {
       </Link>
       <div className="rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <div className="mb-5 flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-cyan-700 text-white">
             <Database className="h-4 w-4" />
           </span>
           <span className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
