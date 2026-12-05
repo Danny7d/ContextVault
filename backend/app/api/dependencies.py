@@ -8,11 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.database import get_db
 from app.core.security import constant_time_equals, hash_token
-from app.models.user import User, UserSession
+from app.models.agent import Agent, ApiKey
+from app.models.user import Application, User, UserSession
 from app.services.auth_service import (
     InactiveAccountError,
     InvalidSessionError,
     resolve_active_session,
+)
+from app.services.machine_auth_service import (
+    InvalidApiKeyError,
+    RateLimitStatus,
+    authenticate_agent_api_key,
+    enforce_agent_rate_limit,
 )
 
 
@@ -22,6 +29,16 @@ class AuthContext:
 
     user: User
     session: UserSession
+
+
+@dataclass(frozen=True)
+class AgentContext:
+    """Authenticated machine agent identity, owning application, and API key."""
+
+    application: Application
+    agent: Agent
+    api_key: ApiKey
+    rate_limit: RateLimitStatus | None = None
 
 
 def get_request_settings(request: Request) -> Settings:
@@ -206,3 +223,80 @@ async def require_csrf(
 
 
 CsrfAuth = Annotated[AuthContext, Depends(require_csrf)]
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth_header = request.headers.get("authorization")
+    if not auth_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    parts = auth_header.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return parts[1]
+
+
+async def get_agent_context(
+    request: Request,
+    response: Response,
+    db: DbSession,
+) -> AgentContext:
+    """Authenticate a machine client exclusively via Authorization Bearer API key."""
+    settings = get_request_settings(request)
+    raw_api_key = _extract_bearer_token(request)
+
+    try:
+        application, agent, api_key = await authenticate_agent_api_key(
+            db,
+            settings,
+            raw_api_key=raw_api_key,
+        )
+    except InvalidApiKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    agent_ctx = AgentContext(application=application, agent=agent, api_key=api_key)
+    request.state.agent_auth_context = agent_ctx
+
+    rate_limit: RateLimitStatus | None = None
+    if settings.AGENT_RATE_LIMIT_ENABLED:
+        rate_limit = await enforce_agent_rate_limit(db, settings, agent_id=agent.id)
+        request.state.rate_limit_status = rate_limit
+        rate_headers = {
+            "X-RateLimit-Limit": str(rate_limit.limit),
+            "X-RateLimit-Remaining": str(rate_limit.remaining),
+            "X-RateLimit-Reset": str(rate_limit.reset_epoch),
+        }
+        if not rate_limit.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded",
+                headers={
+                    **rate_headers,
+                    "Retry-After": str(rate_limit.retry_after_seconds),
+                },
+            )
+        for header_name, header_val in rate_headers.items():
+            response.headers[header_name] = header_val
+
+    final_ctx = AgentContext(
+        application=application,
+        agent=agent,
+        api_key=api_key,
+        rate_limit=rate_limit,
+    )
+    request.state.agent_auth_context = final_ctx
+    return final_ctx
+
+
+CurrentAgent = Annotated[AgentContext, Depends(get_agent_context)]

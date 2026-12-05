@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -171,3 +172,26 @@ class ApiKey(UUIDPrimaryKeyMixin, Base):
     )
 
     agent: Mapped["Agent"] = relationship(back_populates="api_keys")
+
+
+class AgentRateLimitWindow(Base):
+    """Atomic per-agent fixed-window request counter stored in PostgreSQL."""
+
+    __tablename__ = "agent_rate_limit_windows"
+    __table_args__ = (Index("ix_agent_rate_limit_windows_window_start", "window_start"),)
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    window_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        primary_key=True,
+    )
+    request_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )

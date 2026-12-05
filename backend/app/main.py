@@ -1,13 +1,15 @@
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import v1_router
 from app.core.config import Settings, get_settings
 from app.core.database import check_database_health, create_db_engine, create_session_factory
+from app.services.machine_auth_service import record_api_usage_log
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -36,6 +38,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = active_settings
+
+    @application.middleware("http")
+    async def machine_usage_logging_and_rate_limit_headers(
+        request: Request,
+        call_next,
+    ) -> Response:
+        start_ns = time.perf_counter_ns()
+        response_status = status.HTTP_500_INTERNAL_SERVER_ERROR
+        response: Response | None = None
+        try:
+            response = await call_next(request)
+            response_status = response.status_code
+
+            rate_limit = getattr(request.state, "rate_limit_status", None)
+            if rate_limit is not None:
+                response.headers.setdefault("X-RateLimit-Limit", str(rate_limit.limit))
+                response.headers.setdefault("X-RateLimit-Remaining", str(rate_limit.remaining))
+                response.headers.setdefault("X-RateLimit-Reset", str(rate_limit.reset_epoch))
+                if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                    response.headers.setdefault("Retry-After", str(rate_limit.retry_after_seconds))
+
+            return response
+        finally:
+            agent_ctx = getattr(request.state, "agent_auth_context", None)
+            session_factory = getattr(request.app.state, "session_factory", None)
+            if agent_ctx is not None and session_factory is not None:
+                latency_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
+                await record_api_usage_log(
+                    session_factory,
+                    application_id=agent_ctx.application.id,
+                    agent_id=agent_ctx.agent.id,
+                    api_key_id=agent_ctx.api_key.id,
+                    method=request.method,
+                    path=request.url.path,
+                    status_code=response_status,
+                    latency_ms=latency_ms,
+                )
 
     if active_settings.CORS_ORIGINS:
         application.add_middleware(

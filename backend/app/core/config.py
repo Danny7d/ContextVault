@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     # Security secrets (enforced as non-placeholder in production)
     SECRET_KEY: SecretStr | None = None
     JWT_SECRET_KEY: SecretStr | None = None
+    API_KEY_PEPPER: SecretStr | None = None
 
     # Control-plane human sessions and CSRF protection
     SESSION_COOKIE_NAME: str = "cv_session"
@@ -50,6 +51,11 @@ class Settings(BaseSettings):
     SESSION_COOKIE_DOMAIN: str | None = None
     SESSION_COOKIE_SECURE: bool | None = None
     SESSION_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
+    # Machine API keys and atomic PostgreSQL rate limiting
+    API_KEY_LAST_USED_TOUCH_SECONDS: int = Field(default=60, ge=0, le=86400)
+    AGENT_RATE_LIMIT_ENABLED: bool = True
+    AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE: int = Field(default=60, ge=1, le=100000)
 
     # MVP embedding configuration (ADR-002 / ADR-003 / ADR-006)
     EMBEDDING_PROVIDER: str = "openai"
@@ -125,6 +131,15 @@ class Settings(BaseSettings):
             return self.SESSION_COOKIE_SECURE
         return self.ENVIRONMENT in {"staging", "production"}
 
+    @property
+    def effective_api_key_pepper(self) -> str:
+        """Return configured API_KEY_PEPPER, or a dev/test-only fallback outside production."""
+        if self.API_KEY_PEPPER is not None:
+            return self.API_KEY_PEPPER.get_secret_value()
+        if self.ENVIRONMENT in {"development", "test"}:
+            return "contextvault-dev-only-api-key-pepper"
+        raise ValueError("API_KEY_PEPPER must be set in staging and production")
+
     @model_validator(mode="after")
     def validate_production_constraints(self) -> "Settings":
         if self.SESSION_COOKIE_SAMESITE == "none" and not self.effective_cookie_secure:
@@ -142,7 +157,7 @@ class Settings(BaseSettings):
         if "*" in self.CORS_ORIGINS:
             raise ValueError("Wildcard '*' is not allowed in CORS_ORIGINS in production")
 
-        for field_name in ("SECRET_KEY", "JWT_SECRET_KEY"):
+        for field_name in ("SECRET_KEY", "JWT_SECRET_KEY", "API_KEY_PEPPER"):
             secret = getattr(self, field_name)
             if secret is None:
                 raise ValueError(f"{field_name} must be set in production")

@@ -1,12 +1,27 @@
 import type {
+  Agent,
+  AgentListResponse,
+  AgentNamespacePermission,
+  AgentNamespacePermissionListResponse,
+  ApiKey,
+  ApiKeyCreateResponse,
+  ApiKeyListResponse,
   Application,
   ApplicationListResponse,
   AuthSessionResponse,
+  CreateAgentInput,
+  CreateApiKeyInput,
   CreateApplicationInput,
+  CreateNamespaceInput,
   LoginInput,
   LogoutResponse,
+  Namespace,
+  NamespaceListResponse,
+  PermissionUpsertInput,
   RegisterInput,
+  UpdateAgentInput,
   UpdateApplicationInput,
+  UpdateNamespaceInput,
 } from "./types";
 
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
@@ -224,6 +239,187 @@ export async function updateApplication(
 
 export async function deleteApplication(applicationId: string): Promise<void> {
   return request<void>(`/v1/apps/${encodeURIComponent(applicationId)}`, {
+    method: "DELETE",
+    requiresCsrf: true,
+  });
+}
+
+export async function listNamespaces(
+  applicationId: string,
+  signal?: AbortSignal,
+): Promise<NamespaceListResponse> {
+  return request<NamespaceListResponse>(
+    `/v1/apps/${encodeURIComponent(applicationId)}/namespaces`,
+    {
+      method: "GET",
+      requiresCsrf: false,
+      signal,
+    },
+  );
+}
+
+export async function createNamespace(
+  applicationId: string,
+  input: CreateNamespaceInput,
+): Promise<Namespace> {
+  return request<Namespace>(`/v1/apps/${encodeURIComponent(applicationId)}/namespaces`, {
+    method: "POST",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function getNamespace(
+  namespaceId: string,
+  signal?: AbortSignal,
+): Promise<Namespace> {
+  return request<Namespace>(`/v1/namespaces/${encodeURIComponent(namespaceId)}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function updateNamespace(
+  namespaceId: string,
+  input: UpdateNamespaceInput,
+): Promise<Namespace> {
+  return request<Namespace>(`/v1/namespaces/${encodeURIComponent(namespaceId)}`, {
+    method: "PATCH",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function deleteNamespace(namespaceId: string): Promise<void> {
+  return request<void>(`/v1/namespaces/${encodeURIComponent(namespaceId)}`, {
+    method: "DELETE",
+    requiresCsrf: true,
+  });
+}
+
+export async function listAgents(
+  applicationId: string,
+  signal?: AbortSignal,
+): Promise<AgentListResponse> {
+  return request<AgentListResponse>(`/v1/apps/${encodeURIComponent(applicationId)}/agents`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function createAgent(
+  applicationId: string,
+  input: CreateAgentInput,
+): Promise<Agent> {
+  return request<Agent>(`/v1/apps/${encodeURIComponent(applicationId)}/agents`, {
+    method: "POST",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function getAgent(agentId: string, signal?: AbortSignal): Promise<Agent> {
+  return request<Agent>(`/v1/agents/${encodeURIComponent(agentId)}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function updateAgent(
+  agentId: string,
+  input: UpdateAgentInput,
+): Promise<Agent> {
+  return request<Agent>(`/v1/agents/${encodeURIComponent(agentId)}`, {
+    method: "PATCH",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function deleteAgent(agentId: string): Promise<void> {
+  return request<void>(`/v1/agents/${encodeURIComponent(agentId)}`, {
+    method: "DELETE",
+    requiresCsrf: true,
+  });
+}
+
+export async function listAgentPermissions(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AgentNamespacePermissionListResponse> {
+  return request<AgentNamespacePermissionListResponse>(
+    `/v1/agents/${encodeURIComponent(agentId)}/namespaces`,
+    {
+      method: "GET",
+      requiresCsrf: false,
+      signal,
+    },
+  );
+}
+
+export async function upsertAgentPermission(
+  agentId: string,
+  namespaceId: string,
+  input: PermissionUpsertInput,
+): Promise<AgentNamespacePermission> {
+  return request<AgentNamespacePermission>(
+    `/v1/agents/${encodeURIComponent(agentId)}/namespaces/${encodeURIComponent(namespaceId)}/permissions`,
+    {
+      method: "PUT",
+      body: input,
+      requiresCsrf: true,
+    },
+  );
+}
+
+export async function deleteAgentPermission(
+  agentId: string,
+  namespaceId: string,
+): Promise<void> {
+  return request<void>(
+    `/v1/agents/${encodeURIComponent(agentId)}/namespaces/${encodeURIComponent(namespaceId)}/permissions`,
+    {
+      method: "DELETE",
+      requiresCsrf: true,
+    },
+  );
+}
+
+export async function listAgentApiKeys(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<ApiKeyListResponse> {
+  return request<ApiKeyListResponse>(`/v1/agents/${encodeURIComponent(agentId)}/keys`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function createAgentApiKey(
+  agentId: string,
+  input: CreateApiKeyInput,
+): Promise<ApiKeyCreateResponse> {
+  return request<ApiKeyCreateResponse>(`/v1/agents/${encodeURIComponent(agentId)}/keys`, {
+    method: "POST",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function getApiKey(keyId: string, signal?: AbortSignal): Promise<ApiKey> {
+  return request<ApiKey>(`/v1/keys/${encodeURIComponent(keyId)}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function revokeApiKey(keyId: string): Promise<ApiKey> {
+  return request<ApiKey>(`/v1/keys/${encodeURIComponent(keyId)}`, {
     method: "DELETE",
     requiresCsrf: true,
   });

@@ -1,28 +1,9 @@
-import re
 import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-
-
-def _clean_name(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        raise ValueError("Application name cannot be blank")
-    return cleaned
-
-
-def _clean_slug(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip().lower()
-    if not cleaned or not _SLUG_RE.match(cleaned):
-        raise ValueError("Slug must contain lowercase letters, numbers, and single hyphens only")
-    return cleaned
+from app.schemas.common import clean_required_name, clean_slug
 
 
 class ApplicationCreateRequest(BaseModel):
@@ -36,14 +17,14 @@ class ApplicationCreateRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        cleaned = _clean_name(value)
+        cleaned = clean_required_name(value, label="Application name")
         assert cleaned is not None
         return cleaned
 
     @field_validator("slug")
     @classmethod
     def validate_slug(cls, value: str | None) -> str | None:
-        return _clean_slug(value)
+        return clean_slug(value)
 
 
 class ApplicationUpdateRequest(BaseModel):
@@ -57,12 +38,12 @@ class ApplicationUpdateRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
-        return _clean_name(value)
+        return clean_required_name(value, label="Application name")
 
     @field_validator("slug")
     @classmethod
     def validate_slug(cls, value: str | None) -> str | None:
-        return _clean_slug(value)
+        return clean_slug(value)
 
     @model_validator(mode="after")
     def validate_at_least_one_field(self) -> "ApplicationUpdateRequest":

@@ -62,3 +62,35 @@
 - **Context:** Multi-tenant isolation requires ensuring human users can inspect and mutate only their own applications without leaking whether arbitrary application UUIDs exist for other users.
 - **Decision:** Derive `user_id` strictly from the authenticated server-side session in `/v1/apps` routes, ignore any client-supplied `user_id`, filter every lookup/mutation by `(id, user_id)`, and return `404 Not Found` uniformly for both nonexistent and unowned `application_id` values.
 - **Trade-offs:** Slight loss of diagnostic distinction for unauthorized UUID probes in exchange for preventing cross-tenant resource enumeration.
+
+## ADR-010: Machine API Keys with Non-Secret Prefix Identification and Peppered HMAC-SHA256 Verification
+- **Status:** Accepted
+- **Context:** Machine agents need long-lived revocable credentials that can be verified quickly on every data-plane request without storing raw secrets or enabling offline rainbow-table attacks if database digests leak.
+- **Decision:**
+  - Generate credentials with `secrets.token_hex(4)` (`cv_live_<8-hex>` non-secret `key_prefix`) plus `secrets.token_urlsafe(32)` (256 bits of secret entropy): `cv_live_<key_id>_<secret>`.
+  - Store only `HMAC-SHA256(API_KEY_PEPPER, raw_api_key)` in `api_keys.key_hash` (with `API_KEY_PEPPER` mandatory and non-placeholder in `production`, and required in `staging`).
+  - Authenticate strictly via `Authorization: Bearer <key>`: validate format, query candidates by `key_prefix` (never by raw credential), run `hmac.compare_digest` (with a dummy HMAC check on format/prefix miss to equalize timing), reject revoked, expired, or inactive-agent credentials with an identical `401 Invalid API key` response, and throttle `last_used_at` updates via `API_KEY_LAST_USED_TOUCH_SECONDS`.
+  - Keep human cookie/CSRF authentication and machine Bearer authentication completely separate.
+- **Trade-offs:**
+  - *Pros:* Indexed O(1) prefix lookup, resistance to database-dump brute-force via server-side `API_KEY_PEPPER`, immediate revocation, and constant-time verification.
+  - *Cons:* Rotating `API_KEY_PEPPER` invalidates existing keys unless dual-pepper verification is added later.
+
+## ADR-011: Default-Deny Agent-to-Namespace Permissions & Composite Tenant Boundaries
+- **Status:** Accepted
+- **Context:** An AI agent within an Application must not implicitly access all Namespaces in that Application, and bugs must not be able to link an Agent from Application A to a Namespace in Application B.
+- **Decision:**
+  - New agents start with zero namespace permissions.
+  - Permission upserts (`PUT /v1/agents/{agent_id}/namespaces/{namespace_id}/permissions`) default `can_read`, `can_write`, and `can_delete` to `false`, replacing the full flag tuple atomically (`INSERT ... ON CONFLICT DO UPDATE`) so omitted flags never retain or grant prior privileges.
+  - Service-layer authorization (`authorize_namespace_access`) checks `agent.is_active`, `agent.application_id == namespace.application_id`, and the explicit operation flag (`read` / `write` / `delete`), backed by composite foreign keys `(agent_id, application_id)` and `(namespace_id, application_id)` in PostgreSQL.
+- **Trade-offs:** Explicit per-namespace assignment adds setup steps for multi-namespace agents, in exchange for strict least-privilege isolation.
+
+## ADR-012: Atomic PostgreSQL Fixed-Window Rate Limiting & Usage Logging (No Redis for MVP)
+- **Status:** Accepted
+- **Context:** Machine endpoints need usage telemetry (`api_usage_logs`) and per-agent rate limiting resistant to concurrent race conditions, without prematurely introducing Redis infrastructure (ADR-001).
+- **Decision:**
+  - Record machine requests (`application_id`, `agent_id`, `api_key_id`, `method`, `path`, `status_code`, `latency_ms`, `created_at`) in an independent short-lived transaction via HTTP middleware, never logging `Authorization` headers, API keys, passwords, or session tokens.
+  - Enforce per-agent 60-second fixed-window rate limits (`AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE`) using atomic PostgreSQL `INSERT INTO agent_rate_limit_windows ... ON CONFLICT (agent_id, window_start) DO UPDATE SET request_count = LEAST(request_count + 1, limit + 1) RETURNING request_count`.
+  - Return `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` (with HTTP `429`) when exceeded.
+- **Trade-offs:**
+  - *Pros:* Zero extra infrastructure, row-lock atomicity under concurrent requests, and consistent single-database operations.
+  - *Cons:* Adds one fast upsert per machine request and accumulates historical window rows in `agent_rate_limit_windows` until periodic pruning or a future Redis migration is needed at high scale.

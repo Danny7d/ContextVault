@@ -439,6 +439,7 @@ async def test_csrf_and_origin_protection_enforced_and_production_cookie_flags(
         CORS_ORIGINS=["https://app.contextvault.dev"],
         SECRET_KEY=strong_secret,
         JWT_SECRET_KEY=strong_secret,
+        API_KEY_PEPPER=strong_secret,
         SESSION_COOKIE_SAMESITE="lax",
     )
     prod_app = create_app(prod_settings)

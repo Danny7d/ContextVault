@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import re
 import secrets
 
@@ -15,6 +16,8 @@ _DUMMY_ARGON2ID_HASH = (
 )
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_API_KEY_RE = re.compile(r"^(cv_live_[0-9a-f]{8})_([A-Za-z0-9_-]{32,})$")
+_DUMMY_HMAC_DIGEST = "0" * 64
 
 
 def normalize_email(email: str) -> str:
@@ -67,3 +70,40 @@ async def verify_password(password: str, password_hash: str) -> tuple[bool, bool
 async def verify_dummy_password(password: str) -> None:
     """Perform dummy Argon2id verification to mitigate account-existence timing leaks."""
     await asyncio.to_thread(_verify_password_sync, password, _DUMMY_ARGON2ID_HASH)
+
+
+def generate_api_key_parts() -> tuple[str, str]:
+    """Generate `(raw_api_key, key_prefix)` with 256-bit secret randomness."""
+    key_id = secrets.token_hex(4)
+    key_prefix = f"cv_live_{key_id}"
+    secret_part = secrets.token_urlsafe(32)
+    return f"{key_prefix}_{secret_part}", key_prefix
+
+
+def parse_api_key_prefix(raw_api_key: str) -> str | None:
+    """Validate API key format and extract its non-secret prefix, or return None."""
+    match = _API_KEY_RE.match(raw_api_key)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def hmac_hash_api_key(raw_api_key: str, *, pepper: str) -> str:
+    """Compute an HMAC-SHA256 hex digest of an API key using `API_KEY_PEPPER`."""
+    return hmac.new(
+        pepper.encode("utf-8"),
+        raw_api_key.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_api_key_digest(raw_api_key: str, *, expected_digest: str, pepper: str) -> bool:
+    """Verify an API key against a stored HMAC-SHA256 digest in constant time."""
+    candidate_digest = hmac_hash_api_key(raw_api_key, pepper=pepper)
+    return hmac.compare_digest(candidate_digest, expected_digest)
+
+
+def perform_dummy_api_key_check(raw_api_key: str, *, pepper: str) -> None:
+    """Run HMAC computation + compare_digest when no prefix matches to equalize timing."""
+    candidate_digest = hmac_hash_api_key(raw_api_key, pepper=pepper)
+    hmac.compare_digest(candidate_digest, _DUMMY_HMAC_DIGEST)

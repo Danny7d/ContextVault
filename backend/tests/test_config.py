@@ -107,6 +107,7 @@ def test_production_rejects_debug_wildcard_cors_and_weak_secrets(
     monkeypatch.setenv("CORS_ORIGINS", "https://app.contextvault.dev")
     monkeypatch.setenv("SECRET_KEY", strong_secret)
     monkeypatch.setenv("JWT_SECRET_KEY", strong_secret)
+    monkeypatch.setenv("API_KEY_PEPPER", strong_secret)
 
     # Valid production config succeeds
     prod_settings = Settings(_env_file=None)
@@ -134,6 +135,24 @@ def test_production_rejects_debug_wildcard_cors_and_weak_secrets(
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+    monkeypatch.delenv("SESSION_COOKIE_SECURE")
+
+    # Missing API_KEY_PEPPER in production rejected
+    monkeypatch.delenv("API_KEY_PEPPER")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_api_key_pepper_fallback_only_in_dev_and_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/cv")
+    monkeypatch.delenv("API_KEY_PEPPER", raising=False)
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    assert Settings(_env_file=None).effective_api_key_pepper
+
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    with pytest.raises(ValueError, match="API_KEY_PEPPER"):
+        _ = Settings(_env_file=None).effective_api_key_pepper
 
 
 def test_session_cookie_security_defaults_and_samesite_validation(

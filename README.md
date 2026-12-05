@@ -82,9 +82,11 @@ cd frontend
 npm run dev
 ```
 
-Frontend auth integration (`frontend/src/lib/api-client.ts`, `/login`, `/register`) uses `credentials: "include"` with `HttpOnly` session cookies and an in-memory `X-CSRF-Token` header—never `localStorage` or `sessionStorage`. See [API Documentation](docs/api.md) and [Architecture Decisions](docs/architecture/decisions.md) for endpoint contracts and production cookie/CORS deployment arrangements.
+Frontend control-plane pages (`/login`, `/register`, `/apps`, `/apps/[applicationId]`, `/apps/[applicationId]/agents/[agentId]`) use `credentials: "include"` with `HttpOnly` session cookies and an in-memory `X-CSRF-Token` header—never storing session tokens or raw API keys in `localStorage` or `sessionStorage`. See [API Documentation](docs/api.md) and [Architecture Decisions](docs/architecture/decisions.md) for endpoint contracts, machine API key security, rate limiting, and production cookie/CORS deployment arrangements.
 
 ### Backend
+
+Configure `API_KEY_PEPPER` (required in staging/production) and optional rate-limiting settings (`AGENT_RATE_LIMIT_ENABLED`, `AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE`, `API_KEY_LAST_USED_TOUCH_SECONDS`) in `.env` (see `.env.example`).
 
 ```bash
 cd backend
@@ -94,7 +96,7 @@ uvicorn app.main:app --reload
 
 ### Database Migrations (Alembic)
 
-Alembic resolves `DATABASE_URL` dynamically from `.env` via `app.core.config.get_settings()`. Migrations enable `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`) and manage the core multi-tenant schema (`users`, `user_sessions`, `applications`, `namespaces`, `agents`, `agent_namespace_permissions`, `api_keys`, `memories`, `memory_embeddings`, `idempotency_keys`, `api_usage_logs`).
+Alembic resolves `DATABASE_URL` dynamically from `.env` via `app.core.config.get_settings()`. Migrations enable `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`) and manage the core multi-tenant schema (`users`, `user_sessions`, `applications`, `namespaces`, `agents`, `agent_namespace_permissions`, `api_keys`, `agent_rate_limit_windows`, `memories`, `memory_embeddings`, `idempotency_keys`, `api_usage_logs`).
 
 ```bash
 cd backend
