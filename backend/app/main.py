@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api import v1_router
 from app.core.config import Settings, get_settings
 from app.core.database import check_database_health, create_db_engine, create_session_factory
 
@@ -61,6 +62,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_200_OK,
             content={"status": "ok", "database": "ok"},
         )
+
+    application.include_router(v1_router)
 
     return application
 

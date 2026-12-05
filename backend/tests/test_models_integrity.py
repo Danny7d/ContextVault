@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,7 @@ from app.models import (
     MemoryEmbedding,
     Namespace,
     User,
+    UserSession,
 )
 from tests.conftest import (
     ensure_isolated_test_database_exists,
@@ -507,15 +509,22 @@ async def test_cascades_set_null_and_generated_tsvector(db_session: AsyncSession
     db_session.expire_all()
     assert await db_session.get(MemoryEmbedding, embedding_id) is None
 
-    # Re-add memory & delete User to verify top-level cascade across all children
+    # Re-add memory & session, then delete User to verify top-level cascade across all children
     mem2 = Memory(
         application_id=app_id,
         namespace_id=ns_id,
         content="Follow-up memory",
     )
-    db_session.add(mem2)
+    user_session = UserSession(
+        user_id=user_id,
+        token_hash="1" * 64,
+        csrf_token_hash="2" * 64,
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+    )
+    db_session.add_all([mem2, user_session])
     await db_session.flush()
     mem2_id: uuid.UUID = mem2.id
+    user_session_id: uuid.UUID = user_session.id
 
     await db_session.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
     db_session.expire_all()
@@ -523,15 +532,20 @@ async def test_cascades_set_null_and_generated_tsvector(db_session: AsyncSession
     assert await db_session.get(Namespace, ns_id) is None
     assert await db_session.get(Memory, mem2_id) is None
     assert await db_session.get(ApiUsageLog, usage_log_id) is None
+    assert await db_session.get(UserSession, user_session_id) is None
 
 
 def test_dev_database_was_not_dropped(migrated_test_db_url: str) -> None:
     """Sanity guard confirming tests target `*_test` rather than the dev database."""
     assert migrated_test_db_url.endswith("_test")
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+
     dev_engine = create_engine(get_settings().DATABASE_URL)
     try:
         with dev_engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert rev == "3b876df9d905"
+            assert rev == expected_head
     finally:
         dev_engine.dispose()

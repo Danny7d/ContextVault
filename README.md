@@ -8,7 +8,7 @@ Long-term memory infrastructure platform for AI agents and applications.
 contextvault/
 ├── frontend/           # Next.js (TypeScript, App Router, Tailwind CSS, ESLint)
 ├── backend/            # FastAPI (Python, SQLAlchemy 2.0, Alembic, Pydantic)
-├── docs/               # Architecture decisions & documentation
+├── docs/               # Architecture decisions (decisions.md) & API docs (api.md)
 ├── docker-compose.yml  # Development-only PostgreSQL + pgvector database
 ├── .gitignore
 ├── .env.example
@@ -75,10 +75,14 @@ docker compose down
 
 ### Frontend
 
+Set `NEXT_PUBLIC_API_BASE_URL` (defaults to `http://localhost:8000` for local development) and run the Next.js app:
+
 ```bash
 cd frontend
 npm run dev
 ```
+
+Frontend auth integration (`frontend/src/lib/api-client.ts`, `/login`, `/register`) uses `credentials: "include"` with `HttpOnly` session cookies and an in-memory `X-CSRF-Token` header—never `localStorage` or `sessionStorage`. See [API Documentation](docs/api.md) and [Architecture Decisions](docs/architecture/decisions.md) for endpoint contracts and production cookie/CORS deployment arrangements.
 
 ### Backend
 
@@ -90,7 +94,7 @@ uvicorn app.main:app --reload
 
 ### Database Migrations (Alembic)
 
-Alembic resolves `DATABASE_URL` dynamically from `.env` via `app.core.config.get_settings()`. The initial migration enables `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`) and creates the core multi-tenant schema (`users`, `applications`, `namespaces`, `agents`, `agent_namespace_permissions`, `api_keys`, `memories`, `memory_embeddings`, `idempotency_keys`, `api_usage_logs`).
+Alembic resolves `DATABASE_URL` dynamically from `.env` via `app.core.config.get_settings()`. Migrations enable `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`) and manage the core multi-tenant schema (`users`, `user_sessions`, `applications`, `namespaces`, `agents`, `agent_namespace_permissions`, `api_keys`, `memories`, `memory_embeddings`, `idempotency_keys`, `api_usage_logs`).
 
 ```bash
 cd backend

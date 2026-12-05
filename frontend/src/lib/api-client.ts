@@ -1,0 +1,230 @@
+import type {
+  Application,
+  ApplicationListResponse,
+  AuthSessionResponse,
+  CreateApplicationInput,
+  LoginInput,
+  LogoutResponse,
+  RegisterInput,
+  UpdateApplicationInput,
+} from "./types";
+
+const DEFAULT_API_BASE_URL = "http://localhost:8000";
+const CSRF_COOKIE_NAME = "cv_csrf";
+const CSRF_HEADER_NAME = "X-CSRF-Token";
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? DEFAULT_API_BASE_URL
+).replace(/\/+$/, "");
+
+/**
+ * In-memory CSRF token cache.
+ *
+ * Security notes:
+ * - Session tokens live exclusively in HttpOnly cookies managed by the backend.
+ * - CSRF tokens are kept in memory only (never in localStorage or sessionStorage)
+ *   and are rehydrated from GET /v1/auth/me when needed across page reloads or
+ *   separate-origin deployments.
+ */
+let inMemoryCsrfToken: string | null = null;
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly payload: unknown;
+
+  constructor(status: number, detail: string, payload?: unknown) {
+    super(detail);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.detail = detail;
+    this.payload = payload;
+  }
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined" || !document.cookie) {
+    return null;
+  }
+  const prefix = `${encodeURIComponent(name)}=`;
+  for (const part of document.cookie.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+function extractErrorDetail(payload: unknown, fallback: string): string {
+  if (payload && typeof payload === "object" && "detail" in payload) {
+    const detail = (payload as { detail: unknown }).detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail;
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0];
+      if (first && typeof first === "object" && "msg" in first) {
+        return String((first as { msg: unknown }).msg);
+      }
+    }
+  }
+  return fallback;
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  requiresCsrf?: boolean;
+  signal?: AbortSignal;
+}
+
+async function resolveCsrfToken(): Promise<string | null> {
+  if (inMemoryCsrfToken) {
+    return inMemoryCsrfToken;
+  }
+  const fromCookie = readCookie(CSRF_COOKIE_NAME);
+  if (fromCookie) {
+    inMemoryCsrfToken = fromCookie;
+    return fromCookie;
+  }
+  try {
+    const session = await getMe();
+    return session.csrf_token;
+  } catch {
+    return null;
+  }
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = options.method ?? "GET";
+  const headers = new Headers();
+  headers.set("Accept", "application/json");
+
+  if (options.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const requiresCsrf = options.requiresCsrf ?? MUTATING_METHODS.has(method);
+  if (requiresCsrf) {
+    const csrfToken = await resolveCsrfToken();
+    if (csrfToken) {
+      headers.set(CSRF_HEADER_NAME, csrfToken);
+    }
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers,
+    credentials: "include",
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  let payload: unknown = null;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    payload = await response.json();
+  }
+
+  if (!response.ok) {
+    throw new ApiClientError(
+      response.status,
+      extractErrorDetail(payload, `Request failed with status ${response.status}`),
+      payload,
+    );
+  }
+
+  return payload as T;
+}
+
+export async function register(input: RegisterInput): Promise<AuthSessionResponse> {
+  const session = await request<AuthSessionResponse>("/v1/auth/register", {
+    method: "POST",
+    body: input,
+    requiresCsrf: false,
+  });
+  inMemoryCsrfToken = session.csrf_token;
+  return session;
+}
+
+export async function login(input: LoginInput): Promise<AuthSessionResponse> {
+  const session = await request<AuthSessionResponse>("/v1/auth/login", {
+    method: "POST",
+    body: input,
+    requiresCsrf: false,
+  });
+  inMemoryCsrfToken = session.csrf_token;
+  return session;
+}
+
+export async function getMe(signal?: AbortSignal): Promise<AuthSessionResponse> {
+  const session = await request<AuthSessionResponse>("/v1/auth/me", {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+  inMemoryCsrfToken = session.csrf_token;
+  return session;
+}
+
+export async function logout(): Promise<LogoutResponse> {
+  const result = await request<LogoutResponse>("/v1/auth/logout", {
+    method: "POST",
+    requiresCsrf: true,
+  });
+  inMemoryCsrfToken = null;
+  return result;
+}
+
+export async function listApplications(signal?: AbortSignal): Promise<ApplicationListResponse> {
+  return request<ApplicationListResponse>("/v1/apps", {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function createApplication(
+  input: CreateApplicationInput,
+): Promise<Application> {
+  return request<Application>("/v1/apps", {
+    method: "POST",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function getApplication(
+  applicationId: string,
+  signal?: AbortSignal,
+): Promise<Application> {
+  return request<Application>(`/v1/apps/${encodeURIComponent(applicationId)}`, {
+    method: "GET",
+    requiresCsrf: false,
+    signal,
+  });
+}
+
+export async function updateApplication(
+  applicationId: string,
+  input: UpdateApplicationInput,
+): Promise<Application> {
+  return request<Application>(`/v1/apps/${encodeURIComponent(applicationId)}`, {
+    method: "PATCH",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function deleteApplication(applicationId: string): Promise<void> {
+  return request<void>(`/v1/apps/${encodeURIComponent(applicationId)}`, {
+    method: "DELETE",
+    requiresCsrf: true,
+  });
+}

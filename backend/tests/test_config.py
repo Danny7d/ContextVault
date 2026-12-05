@@ -128,6 +128,33 @@ def test_production_rejects_debug_wildcard_cors_and_weak_secrets(
     monkeypatch.setenv("JWT_SECRET_KEY", "replace-with-a-secure-jwt-secret-key")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+    monkeypatch.setenv("JWT_SECRET_KEY", strong_secret)
+
+    # Disabling secure cookies in production rejected
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_session_cookie_security_defaults_and_samesite_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/cv")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    dev_settings = Settings(_env_file=None)
+    assert dev_settings.effective_cookie_secure is False
+    assert dev_settings.SESSION_COOKIE_SAMESITE == "lax"
+
+    # SameSite=None without Secure cookies rejected
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "none")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+    # SameSite=None with Secure=True succeeds
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+    cross_site_settings = Settings(_env_file=None)
+    assert cross_site_settings.effective_cookie_secure is True
+    assert cross_site_settings.SESSION_COOKIE_SAMESITE == "none"
 
 
 def test_get_settings_cache_and_create_app(monkeypatch: pytest.MonkeyPatch) -> None:

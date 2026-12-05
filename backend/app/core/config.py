@@ -41,6 +41,16 @@ class Settings(BaseSettings):
     SECRET_KEY: SecretStr | None = None
     JWT_SECRET_KEY: SecretStr | None = None
 
+    # Control-plane human sessions and CSRF protection
+    SESSION_COOKIE_NAME: str = "cv_session"
+    CSRF_COOKIE_NAME: str = "cv_csrf"
+    CSRF_HEADER_NAME: str = "X-CSRF-Token"
+    SESSION_TTL_HOURS: int = Field(default=168, ge=1, le=8760)
+    SESSION_LAST_USED_TOUCH_SECONDS: int = Field(default=60, ge=0, le=86400)
+    SESSION_COOKIE_DOMAIN: str | None = None
+    SESSION_COOKIE_SECURE: bool | None = None
+    SESSION_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
     # MVP embedding configuration (ADR-002 / ADR-003 / ADR-006)
     EMBEDDING_PROVIDER: str = "openai"
     EMBEDDING_MODEL: str = "text-embedding-3-small"
@@ -93,13 +103,41 @@ class Settings(BaseSettings):
             return [origin.strip() for origin in stripped.split(",") if origin.strip()]
         raise ValueError("CORS_ORIGINS must be a list or comma-separated string")
 
+    @field_validator("SESSION_COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def normalize_samesite(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("SESSION_COOKIE_DOMAIN", mode="before")
+    @classmethod
+    def normalize_cookie_domain(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """Use Secure cookies by default in staging/production unless overridden."""
+        if self.SESSION_COOKIE_SECURE is not None:
+            return self.SESSION_COOKIE_SECURE
+        return self.ENVIRONMENT in {"staging", "production"}
+
     @model_validator(mode="after")
     def validate_production_constraints(self) -> "Settings":
+        if self.SESSION_COOKIE_SAMESITE == "none" and not self.effective_cookie_secure:
+            raise ValueError("SESSION_COOKIE_SAMESITE='none' requires secure cookies")
+
         if self.ENVIRONMENT != "production":
             return self
 
         if self.DEBUG:
             raise ValueError("DEBUG must be false in production")
+
+        if self.SESSION_COOKIE_SECURE is False:
+            raise ValueError("SESSION_COOKIE_SECURE cannot be false in production")
 
         if "*" in self.CORS_ORIGINS:
             raise ValueError("Wildcard '*' is not allowed in CORS_ORIGINS in production")

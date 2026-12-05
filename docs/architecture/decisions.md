@@ -44,3 +44,21 @@
   - **Conflicting request hash:** Same `(agent_id, idempotency_key)` with a different `request_hash` returns `409 Conflict`.
   - **Concurrent in-flight requests:** Atomically claim the key as `in_progress` (`INSERT ... ON CONFLICT DO NOTHING`); a concurrent request hitting an active `in_progress` key returns `409 Conflict` (`Retry-After` or clear in-progress error) so duplicate embeddings are never generated. Failed/crashed attempts remove or release the `in_progress` lock so safe retries succeed.
   - **Expired keys:** Rows with `expires_at <= now()` are treated as expired—replaced atomically on reuse and purged periodically.
+
+## ADR-008: Opaque Server-Side Human Sessions, Argon2id, and Session-Bound CSRF
+- **Status:** Accepted
+- **Context:** The Control Plane needs human authentication and session management resistant to XSS token theft, CSRF, and stale-token replay after logout or account deactivation, without introducing Redis or stateless JWT revocation gaps.
+- **Decision:**
+  - Hash user passwords with **Argon2id** (`argon2-cffi`, `Type.ID`) off the FastAPI asyncio event loop (`asyncio.to_thread`), with dummy verification on unknown emails to equalize timing.
+  - Issue 256-bit cryptographically random opaque session tokens (`secrets.token_urlsafe(32)`), store only their SHA-256 hex digest (`token_hash`) in PostgreSQL `user_sessions`, and deliver the token via an `HttpOnly` cookie (`cv_session`).
+  - Protect cookie-authenticated state-changing endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) with explicit `Origin`/Referer validation and a session-bound double-submit CSRF token (`cv_csrf` cookie + `X-CSRF-Token` header verified against `user_sessions.csrf_token_hash`).
+  - Keep `csrf_token` in frontend JS memory only (rehydrated via `GET /v1/auth/me`), never storing session tokens or secrets in `localStorage` or `sessionStorage`.
+- **Trade-offs:**
+  - *Pros:* Immediate server-side revocation on logout or `is_active = false`, zero token exposure to XSS scripts, and single-database simplicity.
+  - *Cons:* Each authenticated control-plane request performs one indexed PostgreSQL lookup by `token_hash` (with throttled `last_used_at` writes controlled by `SESSION_LAST_USED_TOUCH_SECONDS`).
+
+## ADR-009: Control-Plane Application Ownership & Uniform Not-Found Responses
+- **Status:** Accepted
+- **Context:** Multi-tenant isolation requires ensuring human users can inspect and mutate only their own applications without leaking whether arbitrary application UUIDs exist for other users.
+- **Decision:** Derive `user_id` strictly from the authenticated server-side session in `/v1/apps` routes, ignore any client-supplied `user_id`, filter every lookup/mutation by `(id, user_id)`, and return `404 Not Found` uniformly for both nonexistent and unowned `application_id` values.
+- **Trade-offs:** Slight loss of diagnostic distinction for unauthorized UUID probes in exchange for preventing cross-tenant resource enumeration.
