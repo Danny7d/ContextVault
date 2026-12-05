@@ -87,3 +87,27 @@ cd backend
 source .venv/bin/activate
 uvicorn app.main:app --reload
 ```
+
+### Database Migrations (Alembic)
+
+Alembic resolves `DATABASE_URL` dynamically from `.env` via `app.core.config.get_settings()`. The initial migration enables `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`) and creates the core multi-tenant schema (`users`, `applications`, `namespaces`, `agents`, `agent_namespace_permissions`, `api_keys`, `memories`, `memory_embeddings`, `idempotency_keys`, `api_usage_logs`).
+
+```bash
+cd backend
+source .venv/bin/activate
+alembic current
+alembic upgrade head
+alembic check
+```
+
+### Backend Checks & Tests
+
+Integration tests run against real PostgreSQL 16 + `pgvector`. Migration and integrity tests automatically target an isolated `*_test` database (for example `contextvault_test`) so existing development database data is preserved.
+
+```bash
+cd backend
+source .venv/bin/activate
+ruff check .
+ruff format --check .
+pytest -v
+```
