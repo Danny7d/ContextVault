@@ -535,6 +535,9 @@ function ApplicationDetailContent() {
                         {ns.slug}
                         {ns.description ? ` — ${ns.description}` : ""}
                       </p>
+                      <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                        id: {ns.id}
+                      </p>
                     </div>
                     <div className="flex gap-2">
                       <button
