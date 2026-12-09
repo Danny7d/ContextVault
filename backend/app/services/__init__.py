@@ -92,6 +92,16 @@ from app.services.retrieval_service import (
     compute_rrf_rankings,
     search_memories_for_agent,
 )
+from app.services.subject_token_service import (
+    InvalidSubjectTokenError,
+    IssuedSubjectToken,
+    SubjectScope,
+    SubjectTokenNamespaceNotFoundError,
+    SubjectTokenPermissionDeniedError,
+    SubjectTokenRequestError,
+    issue_subject_token_for_agent,
+    verify_subject_token,
+)
 
 __all__ = [
     "AgentNotFoundError",
@@ -121,6 +131,8 @@ __all__ = [
     "InvalidMemoryInputError",
     "InvalidNamespaceSlugError",
     "InvalidSessionError",
+    "InvalidSubjectTokenError",
+    "IssuedSubjectToken",
     "MemoryNamespaceNotFoundError",
     "MemoryNotFoundError",
     "MemoryPermissionDeniedError",
@@ -132,6 +144,10 @@ __all__ = [
     "OpenAIEmbeddingProvider",
     "PermissionNotFoundError",
     "RateLimitStatus",
+    "SubjectScope",
+    "SubjectTokenNamespaceNotFoundError",
+    "SubjectTokenPermissionDeniedError",
+    "SubjectTokenRequestError",
     "authenticate_agent_api_key",
     "authenticate_user",
     "authorize_namespace_access",
@@ -149,6 +165,7 @@ __all__ = [
     "enforce_agent_rate_limit",
     "ensure_csrf_token_for_session",
     "get_embedding_provider",
+    "issue_subject_token_for_agent",
     "get_memory_for_agent",
     "get_owned_agent",
     "get_owned_api_key",
@@ -172,4 +189,5 @@ __all__ = [
     "update_memory_for_agent",
     "update_namespace",
     "upsert_agent_namespace_permission",
+    "verify_subject_token",
 ]

@@ -1,4 +1,5 @@
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -11,6 +12,21 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
 
 _PLACEHOLDER_PREFIXES = ("replace-with-", "change-me-", "your-")
+_DEV_JWT_SECRET_FALLBACK = "contextvault-dev-only-jwt-secret-key"
+_DEV_API_KEY_PEPPER_FALLBACK = "contextvault-dev-only-api-key-pepper"
+
+_GENERATED_SECRET_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_generated_secret_format(value: str) -> bool:
+    """Require the canonical 32-byte lowercase hex format from `openssl rand -hex 32`."""
+    if _GENERATED_SECRET_RE.fullmatch(value) is None or len(set(value)) < 8:
+        return False
+    # Reject obvious fixed patterns even when they have the right encoding and length.
+    return not any(
+        all(value[index] == value[index % period] for index in range(len(value)))
+        for period in range(1, 17)
+    )
 
 
 class Settings(BaseSettings):
@@ -24,7 +40,9 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "ContextVault API"
-    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
+    # No default: the environment must be configured explicitly so a deployment
+    # cannot silently run with development fallbacks and relaxed validation.
+    ENVIRONMENT: Literal["development", "test", "staging", "production"]
     DEBUG: bool = False
     CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000"]
@@ -37,10 +55,13 @@ class Settings(BaseSettings):
     DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)
     DB_HEALTH_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
 
-    # Security secrets (enforced as non-placeholder in production)
+    # Security secrets (enforced as strong, non-placeholder values in production)
     SECRET_KEY: SecretStr | None = None
     JWT_SECRET_KEY: SecretStr | None = None
     API_KEY_PEPPER: SecretStr | None = None
+    # Optional previous pepper accepted only for verifying existing API keys
+    # during a controlled rotation. New keys are always issued with API_KEY_PEPPER.
+    API_KEY_PEPPER_PREVIOUS: SecretStr | None = None
 
     # Control-plane human sessions and CSRF protection
     SESSION_COOKIE_NAME: str = "cv_session"
@@ -56,6 +77,10 @@ class Settings(BaseSettings):
     API_KEY_LAST_USED_TOUCH_SECONDS: int = Field(default=60, ge=0, le=86400)
     AGENT_RATE_LIMIT_ENABLED: bool = True
     AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE: int = Field(default=60, ge=1, le=100000)
+
+    # When true, all /v1/memories endpoints require a valid X-Subject-Token
+    # customer-scoped token; API-key-only requests are rejected with 401.
+    REQUIRE_SUBJECT_TOKEN: bool = False
 
     # MVP embedding configuration (ADR-002 / ADR-003 / ADR-006)
     EMBEDDING_PROVIDER: str = "openai"
@@ -79,6 +104,10 @@ class Settings(BaseSettings):
     HYBRID_SEARCH_HNSW_ITERATIVE_SCAN: Literal["off", "relaxed_order", "strict_order"] = (
         "relaxed_order"
     )
+
+    # Customer-scoped subject tokens (short-lived HS256 JWTs bound to agent + namespaces)
+    SUBJECT_TOKEN_TTL_SECONDS: int = Field(default=900, ge=60, le=86400)
+    SUBJECT_TOKEN_MAX_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
 
     # Optional / deferred
     REDIS_URL: str | None = None
@@ -151,8 +180,27 @@ class Settings(BaseSettings):
         if self.API_KEY_PEPPER is not None:
             return self.API_KEY_PEPPER.get_secret_value()
         if self.ENVIRONMENT in {"development", "test"}:
-            return "contextvault-dev-only-api-key-pepper"
+            return _DEV_API_KEY_PEPPER_FALLBACK
         raise ValueError("API_KEY_PEPPER must be set in staging and production")
+
+    @property
+    def api_key_pepper_candidates(self) -> tuple[str, ...]:
+        """Peppers accepted when verifying API keys: current first, then previous if set."""
+        candidates = [self.effective_api_key_pepper]
+        if self.API_KEY_PEPPER_PREVIOUS is not None:
+            previous = self.API_KEY_PEPPER_PREVIOUS.get_secret_value().strip()
+            if previous and previous != candidates[0]:
+                candidates.append(previous)
+        return tuple(candidates)
+
+    @property
+    def effective_jwt_secret(self) -> str:
+        """Return configured JWT_SECRET_KEY, or a dev/test-only fallback outside production."""
+        if self.JWT_SECRET_KEY is not None:
+            return self.JWT_SECRET_KEY.get_secret_value()
+        if self.ENVIRONMENT in {"development", "test"}:
+            return _DEV_JWT_SECRET_FALLBACK
+        raise ValueError("JWT_SECRET_KEY must be set in staging and production")
 
     @model_validator(mode="after")
     def validate_production_constraints(self) -> "Settings":
@@ -171,17 +219,46 @@ class Settings(BaseSettings):
         if "*" in self.CORS_ORIGINS:
             raise ValueError("Wildcard '*' is not allowed in CORS_ORIGINS in production")
 
+        # Production must never run with unrestricted API-key-only memory access.
+        if not self.REQUIRE_SUBJECT_TOKEN:
+            raise ValueError("REQUIRE_SUBJECT_TOKEN must be true in production")
+
+        production_secret_values: list[str] = []
         for field_name in ("SECRET_KEY", "JWT_SECRET_KEY", "API_KEY_PEPPER"):
-            secret = getattr(self, field_name)
-            if secret is None:
-                raise ValueError(f"{field_name} must be set in production")
-            raw_secret = secret.get_secret_value().strip()
-            if len(raw_secret) < 32 or raw_secret.startswith(_PLACEHOLDER_PREFIXES):
-                raise ValueError(
-                    f"{field_name} must be a non-placeholder secret of at least 32 characters"
-                )
+            self._validate_production_secret(field_name, getattr(self, field_name))
+            production_secret_values.append(getattr(self, field_name).get_secret_value())
+        if self.API_KEY_PEPPER_PREVIOUS is not None:
+            self._validate_production_secret(
+                "API_KEY_PEPPER_PREVIOUS", self.API_KEY_PEPPER_PREVIOUS
+            )
+            production_secret_values.append(self.API_KEY_PEPPER_PREVIOUS.get_secret_value())
+        if len(set(production_secret_values)) != len(production_secret_values):
+            raise ValueError("Production secrets must be independently generated and distinct")
 
         return self
+
+    @staticmethod
+    def _validate_production_secret(field_name: str, secret: SecretStr | None) -> None:
+        """Reject missing, placeholder, fallback, or non-generated production secrets.
+
+        Requiring the exact encoding produced from 32 random bytes excludes passphrases
+        and arbitrary strings that only happen to meet length/diversity thresholds.
+        The operator must still generate values with a CSPRNG; format cannot prove origin.
+        Error messages never include the secret value.
+        """
+        if secret is None:
+            raise ValueError(f"{field_name} must be set in production")
+        raw_secret = secret.get_secret_value()
+        dev_fallbacks = {_DEV_JWT_SECRET_FALLBACK, _DEV_API_KEY_PEPPER_FALLBACK}
+        if (
+            not _is_generated_secret_format(raw_secret)
+            or raw_secret.startswith(_PLACEHOLDER_PREFIXES)
+            or raw_secret in dev_fallbacks
+        ):
+            raise ValueError(
+                f"{field_name} must be 64 lowercase hexadecimal characters generated "
+                "from 32 random bytes (for example, `openssl rand -hex 32`)"
+            )
 
 
 @lru_cache

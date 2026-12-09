@@ -204,6 +204,7 @@ def test_get_embedding_provider_selects_gemini() -> None:
     settings = Settings(
         _env_file=None,
         DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/cv",
+        ENVIRONMENT="test",
         EMBEDDING_PROVIDER="gemini",
         EMBEDDING_MODEL="gemini-embedding-001",
         EMBEDDING_MODEL_VERSION="1",
@@ -224,6 +225,7 @@ def test_get_embedding_provider_still_supports_openai() -> None:
     settings = Settings(
         _env_file=None,
         DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/cv",
+        ENVIRONMENT="test",
         EMBEDDING_PROVIDER="openai",
         EMBEDDING_API_KEY=SECRET_KEY,
     )

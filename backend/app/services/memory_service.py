@@ -19,6 +19,7 @@ from app.schemas.memory import (
 )
 from app.services.agent_service import NamespaceAccessDeniedError, authorize_namespace_access
 from app.services.embedding_service import EmbeddingProvider
+from app.services.subject_token_service import SubjectScope
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,31 @@ class IdempotencyConflictError(Exception):
 
 class MemoryVersionConflictError(Exception):
     """Raised when optimistic locking `expected_version` does not match current version."""
+
+
+def _enforce_subject_scope_for_memory(
+    memory: Memory,
+    namespace: Namespace,
+    scope: SubjectScope,
+    *,
+    operation: str,
+) -> None:
+    """Apply customer-scoped token authorization to a fetched memory.
+
+    Capability failures return 403; namespace/subject mismatches return not-found so a
+    scoped caller cannot probe for the existence of another subject's memories. Shared
+    (`subject_id IS NULL`) memories are readable only when the token opted in via
+    `include_shared`, and are never writable or deletable through a subject token.
+    """
+    if operation not in scope.operations:
+        raise MemoryPermissionDeniedError(f"Subject token does not grant {operation} access")
+    if namespace.id not in scope.namespace_ids:
+        raise MemoryNotFoundError("Memory not found")
+    if memory.subject_id == scope.subject_id:
+        return
+    if operation == "read" and memory.subject_id is None and scope.include_shared:
+        return
+    raise MemoryNotFoundError("Memory not found")
 
 
 def serialize_memory(memory: Memory) -> MemoryResponse:
@@ -186,6 +212,7 @@ async def create_memory_for_agent(
     agent: Agent,
     payload: MemoryCreateRequest,
     idempotency_key: str | None,
+    subject_scope: SubjectScope | None = None,
 ) -> tuple[MemoryResponse, bool]:
     """Ingest a memory + embedding atomically with optional PostgreSQL idempotency."""
     if len(payload.content) > settings.MEMORY_MAX_CONTENT_LENGTH:
@@ -212,6 +239,16 @@ async def create_memory_for_agent(
     except NamespaceAccessDeniedError as exc:
         raise MemoryPermissionDeniedError(str(exc)) from exc
 
+    effective_subject_id = payload.subject_id
+    if subject_scope is not None:
+        if "write" not in subject_scope.operations:
+            raise MemoryPermissionDeniedError("Subject token does not grant write access")
+        if namespace.id not in subject_scope.namespace_ids:
+            raise MemoryPermissionDeniedError("Subject token does not authorize this namespace")
+        if payload.subject_id is not None and payload.subject_id != subject_scope.subject_id:
+            raise MemoryPermissionDeniedError("subject_id does not match the authenticated subject")
+        effective_subject_id = subject_scope.subject_id
+
     claim_id: uuid.UUID | None = None
     if idempotency_key is not None:
         cleaned_key = idempotency_key.strip()
@@ -222,6 +259,12 @@ async def create_memory_for_agent(
             path="/v1/memories",
             payload=payload,
         )
+        if subject_scope is not None:
+            # Bind the idempotency fingerprint to the authenticated subject so two
+            # customers reusing the same key + payload cannot replay each other's memory.
+            request_hash = hashlib.sha256(
+                f"{request_hash}:{subject_scope.subject_id}".encode()
+            ).hexdigest()
         claim_id, replayed = await _claim_idempotency_key(
             db,
             agent_id=agent.id,
@@ -239,7 +282,7 @@ async def create_memory_for_agent(
             application_id=agent.application_id,
             namespace_id=namespace.id,
             created_by_agent_id=agent.id,
-            subject_id=payload.subject_id,
+            subject_id=effective_subject_id,
             content=payload.content,
             metadata_=dict(payload.metadata),
             tags=list(payload.tags),
@@ -341,6 +384,7 @@ def build_active_memory_predicates(
     namespace_ids: list[uuid.UUID],
     now: datetime,
     subject_id: str | None,
+    include_shared_subjects: bool = False,
     tags: list[str] | None,
     created_after: datetime | None,
     created_before: datetime | None,
@@ -364,7 +408,10 @@ def build_active_memory_predicates(
         or_(Memory.expires_at.is_(None), Memory.expires_at > now),
     ]
     if subject_id is not None:
-        predicates.append(Memory.subject_id == subject_id)
+        if include_shared_subjects:
+            predicates.append(or_(Memory.subject_id == subject_id, Memory.subject_id.is_(None)))
+        else:
+            predicates.append(Memory.subject_id == subject_id)
     if tags:
         predicates.append(Memory.tags.contains(tags))
     if created_after is not None:
@@ -389,13 +436,29 @@ async def list_memories_for_agent(
     expires_before: datetime | None,
     limit: int,
     offset: int,
+    subject_scope: SubjectScope | None = None,
 ) -> tuple[list[MemoryResponse], int]:
     """List active, non-expired memories across permitted namespaces with filters."""
+    include_shared_subjects = False
+    if subject_scope is not None:
+        if "read" not in subject_scope.operations:
+            raise MemoryPermissionDeniedError("Subject token does not grant read access")
+        if subject_id is not None and subject_id != subject_scope.subject_id:
+            raise MemoryPermissionDeniedError(
+                "subject_id filter does not match the authenticated subject"
+            )
+        subject_id = subject_scope.subject_id
+        include_shared_subjects = subject_scope.include_shared
+
     readable_ns_ids = await resolve_readable_namespace_ids(
         db,
         agent=agent,
         namespace_id=namespace_id,
     )
+    if subject_scope is not None:
+        readable_ns_ids = [
+            ns_id for ns_id in readable_ns_ids if ns_id in subject_scope.namespace_ids
+        ]
     if not readable_ns_ids:
         return [], 0
 
@@ -404,6 +467,7 @@ async def list_memories_for_agent(
         namespace_ids=readable_ns_ids,
         now=datetime.now(UTC),
         subject_id=subject_id,
+        include_shared_subjects=include_shared_subjects,
         tags=tags,
         created_after=created_after,
         created_before=created_before,
@@ -450,6 +514,7 @@ async def get_memory_for_agent(
     *,
     agent: Agent,
     memory_id: uuid.UUID,
+    subject_scope: SubjectScope | None = None,
 ) -> MemoryResponse:
     """Retrieve a single non-expired, non-archived memory authorized for `can_read`."""
     memory, namespace = await _get_memory_and_namespace(db, agent=agent, memory_id=memory_id)
@@ -457,6 +522,9 @@ async def get_memory_for_agent(
         await authorize_namespace_access(db, agent=agent, namespace=namespace, operation="read")
     except NamespaceAccessDeniedError as exc:
         raise MemoryPermissionDeniedError(str(exc)) from exc
+
+    if subject_scope is not None:
+        _enforce_subject_scope_for_memory(memory, namespace, subject_scope, operation="read")
 
     if _is_memory_expired_or_archived(memory, now=datetime.now(UTC)):
         raise MemoryNotFoundError("Memory not found")
@@ -501,6 +569,7 @@ async def update_memory_for_agent(
     agent: Agent,
     memory_id: uuid.UUID,
     payload: MemoryUpdateRequest,
+    subject_scope: SubjectScope | None = None,
 ) -> MemoryResponse:
     """Update a memory, re-embedding only when content changes, under row-level locking."""
     fields_set = payload.model_fields_set
@@ -518,6 +587,9 @@ async def update_memory_for_agent(
         await authorize_namespace_access(db, agent=agent, namespace=namespace, operation="write")
     except NamespaceAccessDeniedError as exc:
         raise MemoryPermissionDeniedError(str(exc)) from exc
+
+    if subject_scope is not None:
+        _enforce_subject_scope_for_memory(memory, namespace, subject_scope, operation="write")
 
     now = datetime.now(UTC)
     if _is_memory_expired_or_archived(memory, now=now):
@@ -618,6 +690,7 @@ async def delete_memory_for_agent(
     *,
     agent: Agent,
     memory_id: uuid.UUID,
+    subject_scope: SubjectScope | None = None,
 ) -> None:
     """Hard-delete a memory authorized for `can_delete`; cascades remove embeddings."""
     memory, namespace = await _get_memory_and_namespace(db, agent=agent, memory_id=memory_id)
@@ -625,6 +698,9 @@ async def delete_memory_for_agent(
         await authorize_namespace_access(db, agent=agent, namespace=namespace, operation="delete")
     except NamespaceAccessDeniedError as exc:
         raise MemoryPermissionDeniedError(str(exc)) from exc
+
+    if subject_scope is not None:
+        _enforce_subject_scope_for_memory(memory, namespace, subject_scope, operation="delete")
 
     await db.delete(memory)
     await db.commit()

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 
 from app.api.dependencies import (
     CurrentAgent,
+    CurrentSubjectScope,
     DbSession,
     get_request_embedding_provider,
     get_request_settings,
@@ -88,6 +89,7 @@ async def create_memory(
     request: Request,
     response: Response,
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> MemoryResponse:
@@ -105,6 +107,7 @@ async def create_memory(
             agent=agent_ctx.agent,
             payload=payload,
             idempotency_key=idempotency_key,
+            subject_scope=subject_scope,
         )
     except InvalidMemoryInputError as exc:
         raise HTTPException(
@@ -143,6 +146,7 @@ async def create_memory(
 )
 async def list_memories(
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
     namespace_id: uuid.UUID | None = None,
     subject_id: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
@@ -177,6 +181,7 @@ async def list_memories(
             expires_before=norm_expires_before,
             limit=limit,
             offset=offset,
+            subject_scope=subject_scope,
         )
     except MemoryNamespaceNotFoundError as exc:
         raise HTTPException(
@@ -207,6 +212,7 @@ async def search_memories(
     payload: MemorySearchRequest,
     request: Request,
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
 ) -> MemorySearchResponse:
     """Hybrid pgvector + PostgreSQL full-text search combined via Reciprocal Rank Fusion."""
@@ -220,6 +226,7 @@ async def search_memories(
             embedding_provider=embedding_provider,
             agent=agent_ctx.agent,
             payload=payload,
+            subject_scope=subject_scope,
         )
     except InvalidMemoryInputError as exc:
         raise HTTPException(
@@ -253,11 +260,17 @@ async def search_memories(
 async def get_memory(
     memory_id: uuid.UUID,
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
 ) -> MemoryResponse:
     """Retrieve a single non-expired memory authorized for the authenticated agent."""
     try:
-        return await get_memory_for_agent(db, agent=agent_ctx.agent, memory_id=memory_id)
+        return await get_memory_for_agent(
+            db,
+            agent=agent_ctx.agent,
+            memory_id=memory_id,
+            subject_scope=subject_scope,
+        )
     except MemoryNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -280,6 +293,7 @@ async def patch_memory(
     payload: MemoryUpdateRequest,
     request: Request,
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
 ) -> MemoryResponse:
     """Update mutable memory fields, re-embedding only when content changes."""
@@ -294,6 +308,7 @@ async def patch_memory(
             agent=agent_ctx.agent,
             memory_id=memory_id,
             payload=payload,
+            subject_scope=subject_scope,
         )
     except InvalidMemoryInputError as exc:
         raise HTTPException(
@@ -326,11 +341,17 @@ async def patch_memory(
 async def delete_memory(
     memory_id: uuid.UUID,
     agent_ctx: CurrentAgent,
+    subject_scope: CurrentSubjectScope,
     db: DbSession,
 ) -> Response:
     """Hard-delete a memory and cascade-remove its embeddings."""
     try:
-        await delete_memory_for_agent(db, agent=agent_ctx.agent, memory_id=memory_id)
+        await delete_memory_for_agent(
+            db,
+            agent=agent_ctx.agent,
+            memory_id=memory_id,
+            subject_scope=subject_scope,
+        )
     except MemoryNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

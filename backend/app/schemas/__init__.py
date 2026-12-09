@@ -40,6 +40,10 @@ from app.schemas.namespace import (
     NamespaceResponse,
     NamespaceUpdateRequest,
 )
+from app.schemas.subject_token import (
+    SubjectTokenCreateRequest,
+    SubjectTokenResponse,
+)
 
 __all__ = [
     "AgentCreateRequest",
@@ -71,6 +75,8 @@ __all__ = [
     "NamespaceResponse",
     "NamespaceUpdateRequest",
     "PermissionUpsertRequest",
+    "SubjectTokenCreateRequest",
+    "SubjectTokenResponse",
     "UserLoginRequest",
     "UserRegisterRequest",
     "UserResponse",

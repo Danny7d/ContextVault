@@ -43,7 +43,10 @@ async def authenticate_agent_api_key(
     raw_api_key: str,
 ) -> tuple[Application, Agent, ApiKey]:
     """Identify an API key by non-secret prefix and verify its HMAC-SHA256 digest."""
-    pepper = settings.effective_api_key_pepper
+    # Accept the current pepper plus any configured previous pepper so existing
+    # keys keep working during a controlled API_KEY_PEPPER rotation.
+    peppers = settings.api_key_pepper_candidates
+    pepper = peppers[0]
     key_prefix = parse_api_key_prefix(raw_api_key)
     if key_prefix is None:
         perform_dummy_api_key_check(raw_api_key, pepper=pepper)
@@ -63,7 +66,10 @@ async def authenticate_agent_api_key(
 
     matched_key: ApiKey | None = None
     for candidate in candidates:
-        if verify_api_key_digest(raw_api_key, expected_digest=candidate.key_hash, pepper=pepper):
+        if any(
+            verify_api_key_digest(raw_api_key, expected_digest=candidate.key_hash, pepper=p)
+            for p in peppers
+        ):
             matched_key = candidate
 
     if matched_key is None:

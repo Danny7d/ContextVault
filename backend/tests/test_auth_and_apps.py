@@ -1,4 +1,5 @@
 import logging
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -431,15 +432,15 @@ async def test_csrf_and_origin_protection_enforced_and_production_cookie_flags(
         assert bare_resp.status_code == 403
 
     # Production environment sets Secure flag on both cookies
-    strong_secret = "x" * 32
     prod_settings = Settings(
         _env_file=None,
         DATABASE_URL=test_db_url,
         ENVIRONMENT="production",
         CORS_ORIGINS=["https://app.contextvault.dev"],
-        SECRET_KEY=strong_secret,
-        JWT_SECRET_KEY=strong_secret,
-        API_KEY_PEPPER=strong_secret,
+        REQUIRE_SUBJECT_TOKEN=True,
+        SECRET_KEY=secrets.token_hex(32),
+        JWT_SECRET_KEY=secrets.token_hex(32),
+        API_KEY_PEPPER=secrets.token_hex(32),
         SESSION_COOKIE_SAMESITE="lax",
     )
     prod_app = create_app(prod_settings)

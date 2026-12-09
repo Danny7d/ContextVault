@@ -297,6 +297,7 @@ async def test_openai_embedding_provider_validation_and_error_handling(
     bad_cfg = Settings(
         _env_file=None,
         DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/cv",
+        ENVIRONMENT="test",
         EMBEDDING_PROVIDER="unsupported-provider",
     )
     with pytest.raises(EmbeddingConfigurationError):

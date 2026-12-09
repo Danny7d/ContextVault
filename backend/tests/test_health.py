@@ -23,6 +23,7 @@ async def test_health_check_reports_unhealthy_when_database_unavailable(
         "DATABASE_URL",
         "postgresql+psycopg://contextvault:invalid@127.0.0.1:59999/contextvault",
     )
+    monkeypatch.setenv("ENVIRONMENT", "test")
     monkeypatch.setenv("DB_CONNECT_TIMEOUT_SECONDS", "1")
     monkeypatch.setenv("DB_HEALTH_TIMEOUT_SECONDS", "0.5")
     unavailable_settings = Settings(_env_file=None)

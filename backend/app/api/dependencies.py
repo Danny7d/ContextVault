@@ -23,6 +23,11 @@ from app.services.machine_auth_service import (
     authenticate_agent_api_key,
     enforce_agent_rate_limit,
 )
+from app.services.subject_token_service import (
+    InvalidSubjectTokenError,
+    SubjectScope,
+    verify_subject_token,
+)
 
 
 @dataclass(frozen=True)
@@ -323,3 +328,54 @@ async def get_agent_context(
 
 
 CurrentAgent = Annotated[AgentContext, Depends(get_agent_context)]
+
+SUBJECT_TOKEN_HEADER = "X-Subject-Token"
+
+
+async def get_subject_scope(
+    request: Request,
+    agent_ctx: CurrentAgent,
+) -> SubjectScope | None:
+    """Resolve an optional customer-scoped subject token bound to the authenticated agent.
+
+    When the `X-Subject-Token` header is present it must be a valid, unexpired token
+    minted for this exact application/agent/API-key combination; identity is never
+    taken from request bodies, query parameters, or other headers. When
+    `REQUIRE_SUBJECT_TOKEN` is enabled, a missing token is an authentication error.
+    """
+    settings = get_request_settings(request)
+    raw_token = request.headers.get(SUBJECT_TOKEN_HEADER)
+    if raw_token is None:
+        if settings.REQUIRE_SUBJECT_TOKEN:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Subject token required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return None
+
+    token = raw_token.strip()
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid subject token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        return verify_subject_token(
+            settings,
+            token,
+            application_id=agent_ctx.application_id,
+            agent_id=agent_ctx.agent_id,
+            api_key_id=agent_ctx.api_key_id,
+        )
+    except InvalidSubjectTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid subject token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+
+CurrentSubjectScope = Annotated[SubjectScope | None, Depends(get_subject_scope)]

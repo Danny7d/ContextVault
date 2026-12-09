@@ -118,6 +118,8 @@ Agents start with zero namespace access. Permissions are explicit and constraine
 
 API keys use format `cv_live_<8-hex-prefix>_<secret>` with 256-bit secret entropy and are stored exclusively as `HMAC-SHA256(API_KEY_PEPPER, raw_key)` digests.
 
+**Pepper rotation:** to rotate `API_KEY_PEPPER` without invalidating existing keys, set the *old* value in `API_KEY_PEPPER_PREVIOUS` while `API_KEY_PEPPER` holds the new value. Verification accepts either pepper during the transition; all newly issued keys are hashed with `API_KEY_PEPPER` only. Once every pre-rotation key is revoked or re-issued, remove `API_KEY_PEPPER_PREVIOUS`.
+
 - `POST /v1/agents/{agent_id}/keys` (CSRF required) -> `201 Created` (`ApiKeyCreateResponse`)
   - Body: `{"name": "prod-worker", "expires_at": "2027-01-01T00:00:00Z" | null}` (`expires_at` must be in the future if set).
   - Returns `api_key` **once** in the response body; it is never stored in plaintext or returned again.
@@ -135,6 +137,66 @@ Machine responses include fixed-window rate-limit headers (`X-RateLimit-Limit`, 
 - `GET /v1/agents/me` (Bearer API key required) -> `200 OK` (`AgentMeResponse`)
   - Returns `agent_id`, `application_id`, `agent_name`, `api_key_id`, `key_prefix`, and explicit `permissions`.
 
+### Subject Tokens (`/v1/subject-tokens`)
+
+Customer-scoped tokens enable one application API key to serve many independently isolated end users (e.g. a support chatbot's customers).
+
+**Trust model:** ContextVault does **not** authenticate your end users. Your backend must authenticate each customer itself (session, SSO, etc.) and only then request a subject token for the verified identity. Never accept a customer identity from an untrusted frontend and forward it here.
+
+**Two credentials, two jobs:**
+
+| Credential | Authenticates | Scope | Lifetime |
+| --- | --- | --- | --- |
+| `cv_live_...` API key | Your application backend / agent | All namespaces the agent is permitted on, all subjects | Until revoked/expired |
+| Subject token (JWT) | One end user within your app | `subject_id` + explicit `namespace_ids` + `operations` (+ optional shared-memory read) | Short-lived (`SUBJECT_TOKEN_TTL_SECONDS`, default 15 min, max `SUBJECT_TOKEN_MAX_TTL_SECONDS`, default 1 h) |
+
+- The API key **never** leaves your backend and is **never** embedded in a subject token.
+- Subject tokens are HS256 JWTs signed with `JWT_SECRET_KEY`, carrying `sub` (subject), `aid`/`agt`/`akid` (application/agent/**API-key** binding), `ns` (namespace IDs), `ops` (`read`/`write`/`delete`), `shared` (include shared memories), `iat`, `exp`, `jti`. They cannot exceed the issuing agent's namespace permissions, are bound to the exact API key that minted them (a token is rejected if presented with any other key — even another valid key of the same agent — or after the issuing key is revoked), and are stateless (no revocation list — keep TTLs short and re-mint per session/operation batch).
+- `operations` is optional and defaults to `["read", "write"]` **only when omitted**; an explicitly empty list is rejected with `422`. In `staging`/`production`, `JWT_SECRET_KEY` is mandatory. Production secrets must use the exact 64-character lowercase hex encoding of 32 random bytes; placeholders, development fallback values, other formats, obvious repeated patterns, and reuse across secret settings are rejected at startup. The same rules apply to `SECRET_KEY`, `API_KEY_PEPPER`, and a configured `API_KEY_PEPPER_PREVIOUS`.
+
+#### `POST /v1/subject-tokens`
+
+Requires `Authorization: Bearer cv_live_<prefix>_<secret>` (the application API key). Human session cookies are rejected.
+
+Request body:
+
+```json
+{
+  "subject_id": "customer_123",
+  "namespace_ids": ["3fa85f64-5717-4562-b3fc-2c963f66afa6"],
+  "operations": ["read", "write"],
+  "include_shared": true,
+  "ttl_seconds": 900
+}
+```
+
+- `subject_id` (required): your verified end-user identifier (non-blank, <= 255 chars, no control characters).
+- `namespace_ids` (required, 1–64 unique UUIDs): namespaces the token may touch. Each must belong to the agent's application **and** the agent must hold `can_read` on it, or the request fails (`404` for missing/cross-app namespaces, `403` for missing permissions).
+- `operations` (optional): non-empty subset of `["read", "write", "delete"]`; defaults to `["read", "write"]` when the field is omitted. An explicitly empty list (`[]`) is rejected with `422`. Every requested operation must be permitted by the agent on **every** requested namespace (`403` otherwise).
+- `include_shared` (optional, default `false`): when `true`, the token may also **read** shared memories (`subject_id IS NULL`) inside the authorized namespaces. Shared memories are never writable or deletable through a subject token.
+- `ttl_seconds` (optional): token lifetime; defaults to `SUBJECT_TOKEN_TTL_SECONDS` and must not exceed `SUBJECT_TOKEN_MAX_TTL_SECONDS`.
+
+Response `201 Created`:
+
+```json
+{
+  "subject_token": "eyJhbGciOiJIUzI1NiIs...",
+  "token_type": "Bearer",
+  "subject_id": "customer_123",
+  "application_id": "uuid",
+  "agent_id": "uuid",
+  "api_key_id": "uuid",
+  "namespace_ids": ["3fa85f64-5717-4562-b3fc-2c963f66afa6"],
+  "operations": ["read", "write"],
+  "include_shared": true,
+  "issued_at": "2026-12-09T00:00:00Z",
+  "expires_at": "2026-12-09T00:15:00Z",
+  "expires_in": 900
+}
+```
+
+Error responses: `401` (bad API key), `403` (namespace/operation beyond agent permissions), `404` (namespace missing or in another application), `422` (invalid subject/operations/TTL/empty namespace list).
+
 ### Memories (`/v1/memories`)
 
 Machine data-plane endpoints authenticate exclusively via `Authorization: Bearer cv_live_<prefix>_<secret>` (`CurrentAgent`). Human session cookies are rejected (`401 Unauthorized`).
@@ -143,6 +205,20 @@ Every operation enforces:
 1. Valid, non-revoked, non-expired API key and `agent.is_active = true`.
 2. Namespace belongs to `agent.application_id` (cross-application namespaces/memories return `404 Not Found` to prevent cross-tenant enumeration).
 3. Explicit `agent_namespace_permissions` grant for the operation (`can_read`, `can_write`, or `can_delete`; missing grants return `403 Forbidden`).
+
+#### Optional customer scoping: `X-Subject-Token`
+
+All `/v1/memories` endpoints accept an optional `X-Subject-Token` header carrying a subject token minted via `POST /v1/subject-tokens`. When `REQUIRE_SUBJECT_TOKEN=true` (default `false`), the header is **mandatory**: a missing token returns `401`, and a present-but-blank/whitespace-only header is always rejected with `401` in either mode — it never falls back to legacy access. **`ENVIRONMENT=production` refuses to start unless `REQUIRE_SUBJECT_TOKEN=true`**, so production can never run with unrestricted API-key-only memory access by accident. When present, authorization is the **intersection** of the API key's agent permissions and the token's verified claims:
+
+- `subject_id` is always derived from the token (`sub` claim); request-body, query-param, or header-supplied subject identities are never trusted. A `subject_id` filter/body field that differs from the token subject returns `403 Forbidden`.
+- Only namespaces listed in the token's `ns` claim are accessible; other namespaces behave as `404`/`403` per operation.
+- Only operations in the token's `ops` claim are permitted (`403` otherwise).
+- Reads (list, search, get) return memories where `subject_id` equals the token subject — plus shared memories (`subject_id IS NULL`) **only** when the token was minted with `include_shared: true`. Writes always stamp the token's subject; updates/deletes apply only to that subject's own memories (shared memories return `404`).
+- Cross-subject direct operations (`GET`/`PATCH`/`DELETE` by ID, list, search) return `404 Not Found` so another customer's memory existence is never disclosed.
+- Invalid, expired, forged, or foreign-agent/application/API-key tokens return `401 Unauthorized` (`{"detail": "Invalid subject token"}`); a missing token under `REQUIRE_SUBJECT_TOKEN=true` returns `401` (`{"detail": "Subject token required"}`).
+- `Idempotency-Key` fingerprints are bound to the authenticated subject: the same key + payload under a different subject token returns `409 Conflict` rather than replaying another customer's memory.
+
+When the header is absent, requests run in **trusted-backend mode**: the API key alone authorizes the operation and `subject_id` remains an optional caller-supplied filter, exactly as before. This mode is intended for your backend's own administrative workflows — it must never be exposed to end users, since it can see every subject's memories (and can mint subject tokens for any subject anyway).
 
 Responses (`MemoryResponse`) **never** return embedding vectors, API key hashes, or internal fields:
 
@@ -176,7 +252,7 @@ Ingests a memory into an authorized namespace (`can_write`) and synchronously ge
 - **Validation Rules:**
   - `application_id` and `created_by_agent_id` are always derived from `CurrentAgent` (client-supplied values are ignored).
   - `content`: required, non-blank, max `MEMORY_MAX_CONTENT_LENGTH` chars (default `32768`).
-  - `subject_id`: optional, non-blank after strip, max `255` chars, no control characters.
+  - `subject_id`: optional, non-blank after strip, max `255` chars, no control characters. When `X-Subject-Token` is present this field is ignored in favor of the token subject and must match it if supplied.
   - `metadata`: JSON object (`dict`), keys non-empty <= 128 chars, serialized UTF-8 size <= 16,384 bytes, finite JSON values only.
   - `tags`: list of non-blank strings, deduplicated preserving order, max `32` tags, each <= `64` chars.
   - `importance_score`: finite float in `[0.0, 1.0]` (default `0.5`).
@@ -240,10 +316,54 @@ Request body:
   - `websearch_to_tsquery('english', ...)` defaults to `AND` between unquoted words unless `OR` is explicitly capitalized; partial lexical misses rely on vector similarity.
   - Because `memory_embeddings` joins `memories` for tenant/subject predicates, extreme post-filter selectivity may require larger `hnsw.ef_search` or future pre-partitioned vector indexes at high multi-million-row scale.
 
+#### Migration & Example Integration Flow
+
+Existing API-key-only integrations keep working unchanged (trusted-backend mode). To serve end users securely:
+
+1. Keep your `cv_live_` API key server-side only — never ship it to browsers or mobile apps.
+2. Authenticate your customer (your own session/SSO).
+3. `POST /v1/subject-tokens` with the API key and the verified `subject_id` (+ the namespaces and operations that customer needs; add `include_shared: true` if the agent should also read shared memories like policies/docs).
+4. Call `/v1/memories*` with `Authorization: Bearer <api-key>` **and** `X-Subject-Token: <subject_token>`.
+5. Re-mint tokens as needed; they expire after `ttl_seconds`/`SUBJECT_TOKEN_TTL_SECONDS` (default 15 minutes). There is no refresh token — request a new one per customer session or operation batch.
+
+```bash
+# 1. Mint a customer-scoped token (backend only)
+curl -X POST https://api.contextvault.dev/v1/subject-tokens \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"subject_id":"customer_123","namespace_ids":["<ns-uuid>"],"include_shared":true}'
+
+# 2. Create a private memory for that customer
+curl -X POST https://api.contextvault.dev/v1/memories \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>" \
+  -H "X-Subject-Token: <subject_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"namespace_id":"<ns-uuid>","content":"Customer prefers email contact."}'
+
+# 3. Search only that customer's memories (+ authorized shared memories)
+curl -X POST https://api.contextvault.dev/v1/memories/search \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>" \
+  -H "X-Subject-Token: <subject_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"contact preferences","namespace_id":"<ns-uuid>"}'
+```
+
+**Security responsibilities of the integrating application:** verify customer identity before minting tokens; use the minimum `namespace_ids`/`operations`/`include_shared` each flow needs; keep TTLs short; never log or expose subject tokens or API keys; treat the API key as a full-trust credential.
+
 #### Future Archival Handling (Deferred)
 The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
 
 ## Production Deployment Arrangement
+
+### Required environment configuration
+
+- `ENVIRONMENT` has **no default** — it must be set explicitly (`development`, `test`, `staging`, or `production`). An omitted value fails startup, so a deployment cannot silently fall back to development mode and its relaxed defaults.
+- `ENVIRONMENT=production` additionally **requires**:
+  - `REQUIRE_SUBJECT_TOKEN=true` — production never runs with unrestricted API-key-only memory access.
+  - `SECRET_KEY`, `JWT_SECRET_KEY`, and `API_KEY_PEPPER` — each a distinct 64-character lowercase hex encoding of 32 bytes generated by a CSPRNG. Generate each separately with `openssl rand -hex 32` (or `python -c "import secrets; print(secrets.token_hex(32))"`) and store them in your deployment secret manager. Production rejects other formats, placeholders, development fallbacks, obvious repeated patterns, and reused values. Format validation cannot prove that a value came from a CSPRNG; securely generating and managing the values remains an operator responsibility. A configured `API_KEY_PEPPER_PREVIOUS` must meet the same format and distinctness requirements.
+  - `DEBUG=false`, no `*` in `CORS_ORIGINS`, and secure session cookies.
+- `staging` may explicitly run `REQUIRE_SUBJECT_TOKEN=false` for trusted-backend testing, but should still set real secrets.
+- Development/test keep convenient fallbacks: unset secrets use documented dev-only values that are rejected in production.
 
 1. **Recommended (Same-Site Subdomains):**
    - Frontend: `https://app.contextvault.dev`

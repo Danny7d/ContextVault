@@ -20,9 +20,11 @@ from app.schemas.memory import (
 )
 from app.services.embedding_service import EmbeddingProvider
 from app.services.memory_service import (
+    MemoryPermissionDeniedError,
     build_active_memory_predicates,
     resolve_readable_namespace_ids,
 )
+from app.services.subject_token_service import SubjectScope
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +150,7 @@ async def execute_hybrid_search(
     namespace_ids: Sequence[uuid.UUID],
     payload: MemorySearchRequest,
     log_context: str,
+    subject_scope: SubjectScope | None = None,
 ) -> MemorySearchResponse:
     """Run bounded pgvector + PostgreSQL FTS retrieval fused with RRF over an explicit scope."""
     # Close any read transaction before external network I/O so no DB connection
@@ -170,11 +173,18 @@ async def execute_hybrid_search(
     lexical_limit = settings.HYBRID_SEARCH_LEXICAL_CANDIDATES
     ef_search = max(settings.HYBRID_SEARCH_HNSW_EF_SEARCH, vector_limit)
 
+    effective_subject_id = payload.subject_id
+    include_shared_subjects = False
+    if subject_scope is not None:
+        effective_subject_id = subject_scope.subject_id
+        include_shared_subjects = subject_scope.include_shared
+
     predicates = build_active_memory_predicates(
         application_ids=list(application_ids),
         namespace_ids=list(namespace_ids),
         now=datetime.now(UTC),
-        subject_id=payload.subject_id,
+        subject_id=effective_subject_id,
+        include_shared_subjects=include_shared_subjects,
         tags=payload.tags,
         created_after=payload.created_after,
         created_before=payload.created_before,
@@ -323,6 +333,7 @@ async def search_memories_for_agent(
     embedding_provider: EmbeddingProvider,
     agent: Agent,
     payload: MemorySearchRequest,
+    subject_scope: SubjectScope | None = None,
 ) -> MemorySearchResponse:
     """Execute bounded pgvector + PostgreSQL FTS retrieval and fuse with RRF."""
     # Capture scalar identifiers up front so releasing the read transaction before
@@ -333,6 +344,17 @@ async def search_memories_for_agent(
         namespace_id=payload.namespace_id,
     )
 
+    if subject_scope is not None:
+        if "read" not in subject_scope.operations:
+            raise MemoryPermissionDeniedError("Subject token does not grant read access")
+        if payload.subject_id is not None and payload.subject_id != subject_scope.subject_id:
+            raise MemoryPermissionDeniedError(
+                "subject_id filter does not match the authenticated subject"
+            )
+        readable_ns_ids = [
+            ns_id for ns_id in readable_ns_ids if ns_id in subject_scope.namespace_ids
+        ]
+
     return await execute_hybrid_search(
         db,
         settings=settings,
@@ -341,4 +363,5 @@ async def search_memories_for_agent(
         namespace_ids=readable_ns_ids,
         payload=payload,
         log_context=f"agent_id={agent.id}",
+        subject_scope=subject_scope,
     )
