@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # customer-scoped token; API-key-only requests are rejected with 401.
     REQUIRE_SUBJECT_TOKEN: bool = False
 
+    # Canonical externally visible MCP resource URL (used for OAuth discovery and
+    # audience validation; do not derive this from an untrusted Host header).
+    MCP_PUBLIC_URL: str | None = None
+
     # MVP embedding configuration (ADR-002 / ADR-003 / ADR-006)
     EMBEDDING_PROVIDER: str = "openai"
     EMBEDDING_MODEL: str = "text-embedding-3-small"
@@ -166,6 +170,27 @@ class Settings(BaseSettings):
             stripped = value.strip()
             return stripped or None
         return value
+
+    @field_validator("MCP_PUBLIC_URL", mode="before")
+    @classmethod
+    def validate_mcp_public_url(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("MCP_PUBLIC_URL must be an absolute HTTPS URL")
+        normalized = value.strip().rstrip("/")
+        parsed = urlparse(normalized)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path != "/mcp"
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("MCP_PUBLIC_URL must be an HTTPS origin ending at /mcp")
+        return normalized
 
     @property
     def effective_cookie_secure(self) -> bool:

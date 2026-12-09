@@ -348,10 +348,71 @@ curl -X POST https://api.contextvault.dev/v1/memories/search \
   -d '{"query":"contact preferences","namespace_id":"<ns-uuid>"}'
 ```
 
+## MCP (`/mcp`)
+
+ContextVault exposes an MCP Streamable HTTP server at `/mcp` in the existing FastAPI process. It uses the existing PostgreSQL database and memory/project services. The route is disabled until `MCP_PUBLIC_URL` is configured to the canonical HTTPS URL ending in `/mcp` (for example `https://api.example.com/mcp`). Configure DNS and TLS before enabling an integration. This exact URL is also the required OAuth JWT audience.
+
+MCP is a resource server, not an OAuth authorization server. Register the MCP client with the chosen external identity provider and use that provider's OAuth 2.1/OIDC authorization flow to obtain an **access token** for the exact ContextVault MCP audience and configured scopes. Configure the provider to issue a signed JWT with `iss`, `sub`, `aud`, and `exp` claims. ContextVault accepts RS256 or ES256, verifies the signature and claims, and checks the configured scopes on every request. The MCP client sends the resulting token as `Authorization: Bearer <access token>` on Streamable HTTP requests; do not send an ID token. ContextVault fetches signing keys only from the integration's configured HTTPS JWKS URL and rejects redirects and private/link-local destinations. JWKS documents are cached for five minutes; after a provider removes a key, a token signed by that key may remain verifiable for up to five minutes. An unknown `kid` triggers an immediate refresh. Tokens, API keys, memory contents, and sensitive identity claims are not written to authentication logs.
+
+An application owner creates an integration through `POST /v1/apps/{application_id}/mcp-integrations` using the normal owner session and CSRF protection. Supply the selected `agent_id`, `api_key_id`, an explicit namespace allowlist, exact issuer and public JWKS URL, the exact `MCP_PUBLIC_URL` audience, and one or more required scopes. ContextVault stores the API key association by ID only; the API key itself is never sent to the MCP client. Integration namespace access is intersected with the agent's current namespace permissions on each tool call. Deleting an integration disables it.
+
+By default, identity is derived from the verified `(issuer, subject)` pair. For issuers whose subject identifiers are only unique inside a tenant, set `subject_mapping` to `issuer_tenant_subject` and configure `tenant_claim`; that value is read only from the verified JWT and a missing or invalid value rejects authentication. Stable subject IDs are one-way ContextVault identifiers. MCP tools do not accept a `subject_id`, tenant ID, agent ID, application ID, API key, or shared-memory switch from the client. Personal memories are always subject-scoped. Shared-memory reads are off by default, enabled only by the owner-controlled integration policy, and remain read-only; current agent namespace read permission is still required.
+
+Tools available through `tools/list` are `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, `list_projects`, `get_project_context`, `update_project_state`, and `append_project_event`. Memory create/update require current namespace write permission; delete requires delete permission; get/search require read permission. Search uses existing hybrid retrieval with subject and namespace filtering. Personal memory access is isolated by verified subject. Project context is shared only through a project namespace explicitly allowed by the integration and currently readable by its configured agent; it is not scoped to a customer's personal memory subject and does not include conversation transcripts. Project state updates and event appends require write permission. State updates require `expected_version`; context includes at most ten recent events. Project event actor identity is assigned by ContextVault, and system event types cannot be supplied by an agent. MCP uses stateless Streamable HTTP exchanges so an authenticated session cannot be reused by a different principal. Existing REST routes and their authentication behavior are unchanged.
+
+Example client connection:
+
+```text
+Transport: Streamable HTTP
+URL: https://api.example.com/mcp
+Authorization: Bearer <OAuth access token from the configured identity provider>
+```
+
+Keep `API_KEY_PEPPER` and all other ContextVault secrets server-side. Rotate/revoke the configured ContextVault API key through the existing control-plane endpoints; MCP checks its active state during authentication and tool execution. Configure the existing per-agent rate limit for MCP traffic as well. MCP returns `401` for missing or invalid tokens, `403` for missing required OAuth scopes, `429` for rate limits, and sanitized tool errors for authorization and validation failures.
+
 **Security responsibilities of the integrating application:** verify customer identity before minting tokens; use the minimum `namespace_ids`/`operations`/`include_shared` each flow needs; keep TTLs short; never log or expose subject tokens or API keys; treat the API key as a full-trust credential.
 
 #### Future Archival Handling (Deferred)
 The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
+
+### Projects (`/v1/projects`)
+
+Project Context lets multiple agents collaborate on the same software project with continuity. A **project** belongs to one application and owns a **dedicated namespace** created atomically with it — all access is authorized through the existing `agent_namespace_permissions` on that namespace (`can_read`/`can_write`/`can_delete`). There is no separate project authorization model and no client-supplied ownership fields are trusted.
+
+- `POST /v1/projects` (Bearer API key) -> `201 Created` (`ProjectResponse`)
+  - Body: `{"name": "Checkout Refactor", "description": "...", "status": "active"}` (`status`: `active` | `on_hold` | `completed` | `archived`).
+  - Creates the namespace (`project-<slug>`), project, initial empty state (version 1), and a `project_created` event in **one transaction**. Any active agent in the application may create a project; a duplicate name in the same application returns `409 Conflict`.
+- `GET /v1/projects` -> `200 OK` (`ProjectListResponse`) — only projects whose namespace the agent can `read`.
+- `GET /v1/projects/{project_id}` -> `200 OK` (`ProjectResponse`, includes `state_version`). `404` cross-application, `403` without `can_read`.
+- `PATCH /v1/projects/{project_id}` -> `200 OK` — update `name`/`description`/`status` (`can_write`); appends a `project_updated` event.
+- `GET /v1/projects/{project_id}/state` -> `200 OK` (`ProjectStateResponse`) — structured state: `objective`, `technology_stack`, `decisions[{title, details}]`, `completed_work`, `work_in_progress`, `outstanding_tasks`, `blockers`, `next_actions`, plus `version`.
+- `PUT /v1/projects/{project_id}/state` -> `200 OK` — **full-state replacement** (`can_write`). Body is the complete state document plus required `expected_version`; a stale version returns `409 Conflict` (optimistic concurrency, row-locked). Success increments `version` and appends a `state_updated` event in the same transaction — state and history can never diverge.
+- `GET /v1/projects/{project_id}/events` -> `200 OK` (`ProjectEventListResponse`) — append-only history, newest first; optional `?event_type=` filter (`project_created`, `project_updated`, `state_updated`, `decision_recorded`, `task_started`, `task_completed`, `blocker_discovered`, `architecture_changed`, `note_added`), `limit`/`offset` pagination.
+- `POST /v1/projects/{project_id}/events` -> `201 Created` (`ProjectEventResponse`) — append an agent event (`can_write`). `event_type` is restricted to agent-authored types (system types `project_created`/`project_updated`/`state_updated` cannot be forged → `422`); `payload` is a bounded JSON object, optional `summary`. `actor_agent_id` is always server-derived.
+- `GET /v1/projects/{project_id}/context` -> `200 OK` (`ProjectContextResponse`) — compact handoff for a new agent: `project` + current `state` + `recent_events` (default 10, `?events_limit=` max 50) + `total_events`. The full history is **never** returned here — page `/events` for older entries.
+
+```bash
+# 1. Create a project (dedicated namespace is created automatically)
+curl -X POST https://api.contextvault.dev/v1/projects \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Checkout Refactor","description":"Q1 initiative"}'
+
+# 2. Grant the collaborating agents read/write on the project's namespace
+#    (control plane: PUT /v1/agents/{agent_id}/namespaces/{namespace_id}/permissions)
+
+# 3. Agent A records decisions and updates state (expected_version required)
+curl -X PUT https://api.contextvault.dev/v1/projects/<project_id>/state \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"expected_version":1,"objective":"Ship checkout v2","technology_stack":["fastapi","postgres"],"decisions":[{"title":"Use structured project state"}],"outstanding_tasks":["Implement endpoints"]}'
+
+# 4. Agent B fetches compact context instead of the whole history
+curl https://api.contextvault.dev/v1/projects/<project_id>/context \
+  -H "Authorization: Bearer cv_live_0123abcd_<secret>"
+```
+
+**Security notes:** project rows carry `application_id`/`namespace_id` but clients never supply them — they are derived from the authenticated agent and the project's own namespace. Permission checks run per request, so revoking `can_read`/`can_write` on the namespace takes effect immediately. Events are append-only: no update or delete endpoints exist.
 
 ## Production Deployment Arrangement
 

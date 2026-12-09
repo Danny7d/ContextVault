@@ -25,6 +25,11 @@ from app.schemas.auth import (
     UserRegisterRequest,
     UserResponse,
 )
+from app.schemas.mcp_integration import (
+    McpIntegrationCreateRequest,
+    McpIntegrationListResponse,
+    McpIntegrationResponse,
+)
 from app.schemas.memory import (
     MemoryCreateRequest,
     MemoryListResponse,
@@ -39,6 +44,18 @@ from app.schemas.namespace import (
     NamespaceListResponse,
     NamespaceResponse,
     NamespaceUpdateRequest,
+)
+from app.schemas.project import (
+    ProjectContextResponse,
+    ProjectCreateRequest,
+    ProjectEventCreateRequest,
+    ProjectEventListResponse,
+    ProjectEventResponse,
+    ProjectListResponse,
+    ProjectResponse,
+    ProjectStateResponse,
+    ProjectStateUpdateRequest,
+    ProjectUpdateRequest,
 )
 from app.schemas.subject_token import (
     SubjectTokenCreateRequest,
@@ -70,11 +87,24 @@ __all__ = [
     "MemorySearchResponse",
     "MemorySearchResultItem",
     "MemoryUpdateRequest",
+    "McpIntegrationCreateRequest",
+    "McpIntegrationListResponse",
+    "McpIntegrationResponse",
     "NamespaceCreateRequest",
     "NamespaceListResponse",
     "NamespaceResponse",
     "NamespaceUpdateRequest",
     "PermissionUpsertRequest",
+    "ProjectContextResponse",
+    "ProjectCreateRequest",
+    "ProjectEventCreateRequest",
+    "ProjectEventListResponse",
+    "ProjectEventResponse",
+    "ProjectListResponse",
+    "ProjectResponse",
+    "ProjectStateResponse",
+    "ProjectStateUpdateRequest",
+    "ProjectUpdateRequest",
     "SubjectTokenCreateRequest",
     "SubjectTokenResponse",
     "UserLoginRequest",

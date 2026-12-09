@@ -149,6 +149,7 @@ class ApiKey(UUIDPrimaryKeyMixin, Base):
 
     __tablename__ = "api_keys"
     __table_args__ = (
+        UniqueConstraint("id", "agent_id", "application_id"),
         ForeignKeyConstraint(
             ["agent_id", "application_id"],
             ["agents.id", "agents.application_id"],
