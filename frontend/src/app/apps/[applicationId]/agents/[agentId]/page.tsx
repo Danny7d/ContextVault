@@ -243,6 +243,7 @@ function AgentDetailContent() {
         last_used_at: created.last_used_at,
         expires_at: created.expires_at,
         revoked_at: created.revoked_at,
+        mcp_mode: created.mcp_mode,
         created_at: created.created_at,
       };
       setApiKeys((prev) => [metadataOnly, ...prev]);
