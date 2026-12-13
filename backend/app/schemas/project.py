@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal
@@ -6,6 +7,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_PROJECT_NAME_LENGTH = 120
+MAX_PROJECT_SLUG_LENGTH = 120
+MAX_PROJECT_EXTERNAL_REF_LENGTH = 512
 MAX_PROJECT_DESCRIPTION_LENGTH = 4000
 MAX_STATE_ITEM_LENGTH = 500
 MAX_STATE_LIST_ITEMS = 200
@@ -15,6 +18,8 @@ MAX_DECISION_DETAILS_LENGTH = 4000
 MAX_EVENT_TYPE_LENGTH = 64
 MAX_EVENT_PAYLOAD_BYTES = 16384
 MAX_EVENT_SUMMARY_LENGTH = 500
+
+_SLUG_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 ProjectStatus = Literal["active", "on_hold", "completed", "archived"]
 
@@ -98,6 +103,8 @@ class ProjectCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=MAX_PROJECT_NAME_LENGTH)
+    slug: str | None = Field(default=None, max_length=MAX_PROJECT_SLUG_LENGTH)
+    external_ref: str | None = Field(default=None, max_length=MAX_PROJECT_EXTERNAL_REF_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_PROJECT_DESCRIPTION_LENGTH)
     status: ProjectStatus = "active"
 
@@ -105,6 +112,23 @@ class ProjectCreateRequest(BaseModel):
     @classmethod
     def validate_name(cls, value: str) -> str:
         return _clean_required_text(value, field_name="name", max_length=MAX_PROJECT_NAME_LENGTH)
+
+    @field_validator("slug")
+    @classmethod
+    def validate_slug(cls, value: str | None) -> str | None:
+        cleaned = _clean_optional_text(
+            value, field_name="slug", max_length=MAX_PROJECT_SLUG_LENGTH
+        )
+        if cleaned is not None and not _SLUG_PATTERN.fullmatch(cleaned):
+            raise ValueError("slug must be lowercase alphanumeric words separated by hyphens")
+        return cleaned
+
+    @field_validator("external_ref")
+    @classmethod
+    def validate_external_ref(cls, value: str | None) -> str | None:
+        return _clean_optional_text(
+            value, field_name="external_ref", max_length=MAX_PROJECT_EXTERNAL_REF_LENGTH
+        )
 
     @field_validator("description")
     @classmethod
@@ -120,6 +144,7 @@ class ProjectUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=MAX_PROJECT_NAME_LENGTH)
+    external_ref: str | None = Field(default=None, max_length=MAX_PROJECT_EXTERNAL_REF_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_PROJECT_DESCRIPTION_LENGTH)
     status: ProjectStatus | None = None
 
@@ -135,6 +160,13 @@ class ProjectUpdateRequest(BaseModel):
     def validate_description(cls, value: str | None) -> str | None:
         return _clean_optional_text(
             value, field_name="description", max_length=MAX_PROJECT_DESCRIPTION_LENGTH
+        )
+
+    @field_validator("external_ref")
+    @classmethod
+    def validate_external_ref(cls, value: str | None) -> str | None:
+        return _clean_optional_text(
+            value, field_name="external_ref", max_length=MAX_PROJECT_EXTERNAL_REF_LENGTH
         )
 
     @model_validator(mode="after")
@@ -268,11 +300,20 @@ class ProjectResponse(BaseModel):
     application_id: uuid.UUID
     namespace_id: uuid.UUID
     name: str
+    slug: str
+    external_ref: str | None
     description: str | None
     status: str
     state_version: int
     created_at: datetime
     updated_at: datetime
+
+
+class EnsureProjectResponse(BaseModel):
+    """Result of get-or-create: the resolved project plus whether it was just created."""
+
+    project: ProjectResponse
+    created: bool
 
 
 class ProjectListResponse(BaseModel):

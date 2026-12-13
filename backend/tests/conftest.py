@@ -9,6 +9,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # Tests always run as ENVIRONMENT=test unless a test overrides it explicitly.
 os.environ.setdefault("ENVIRONMENT", "test")
 
+# Deterministic fake embedders produce identical vectors, which would trigger
+# write-time dedupe in unrelated tests. Dedupe has dedicated coverage instead.
+os.environ.setdefault("MEMORY_DEDUPE_SIMILARITY", "0")
+
 # Only inject a fallback DSN when neither environment variables nor a root .env exist.
 if not os.environ.get("DATABASE_URL") and not (REPO_ROOT / ".env").exists():
     os.environ.setdefault(

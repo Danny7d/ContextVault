@@ -9,6 +9,7 @@ from app.core.security import slugify_name
 from app.models.agent import Agent, AgentNamespacePermission, Namespace
 from app.models.project import Project, ProjectEvent, ProjectState
 from app.schemas.project import (
+    EnsureProjectResponse,
     ProjectContextResponse,
     ProjectCreateRequest,
     ProjectEventCreateRequest,
@@ -50,6 +51,8 @@ def serialize_project(project: Project, *, state_version: int) -> ProjectRespons
         application_id=project.application_id,
         namespace_id=project.namespace_id,
         name=project.name,
+        slug=project.slug,
+        external_ref=project.external_ref,
         description=project.description,
         status=project.status,
         state_version=state_version,
@@ -141,6 +144,30 @@ async def _resolve_namespace_slug(db: AsyncSession, *, application_id: uuid.UUID
     return f"{slug[:111]}-{suffix}"
 
 
+async def _resolve_project_slug(
+    db: AsyncSession,
+    *,
+    application_id: uuid.UUID,
+    name: str,
+    requested_slug: str | None,
+) -> str:
+    """Derive a unique project slug; an explicit request is used verbatim."""
+    if requested_slug is not None:
+        return requested_slug
+    base = slugify_name(name) or "project"
+    slug = base[:115]
+    existing = await db.scalar(
+        select(Project.id).where(
+            Project.application_id == application_id,
+            Project.slug == slug,
+        )
+    )
+    if existing is None:
+        return slug
+    suffix = uuid.uuid4().hex[:8]
+    return f"{slug[:111]}-{suffix}"
+
+
 async def _create_project_records(
     db: AsyncSession,
     *,
@@ -168,6 +195,13 @@ async def _create_project_records(
             application_id=application_id,
             namespace_id=namespace.id,
             name=payload.name,
+            slug=await _resolve_project_slug(
+                db,
+                application_id=application_id,
+                name=payload.name,
+                requested_slug=payload.slug,
+            ),
+            external_ref=payload.external_ref,
             description=payload.description,
             status=payload.status,
         )
@@ -200,12 +234,120 @@ async def _create_project_records(
     except IntegrityError as exc:
         await db.rollback()
         raise ProjectConflictError(
-            "A project with this name already exists in this application"
+            "A project with this name, slug, or external reference already exists "
+            "in this application"
         ) from exc
 
     await db.refresh(project)
     await db.refresh(state)
     return project, state, namespace
+
+
+async def _find_project_by_ref(
+    db: AsyncSession,
+    *,
+    application_id: uuid.UUID,
+    project_ref: str,
+) -> Project | None:
+    """Resolve a project by id, external_ref, slug, or exact name (in that order)."""
+    try:
+        project_id = uuid.UUID(project_ref)
+    except ValueError:
+        project_id = None
+    if project_id is not None:
+        return await db.scalar(
+            select(Project).where(
+                Project.id == project_id,
+                Project.application_id == application_id,
+            )
+        )
+    return await db.scalar(
+        select(Project).where(
+            Project.application_id == application_id,
+            (Project.external_ref == project_ref)
+            | (Project.slug == project_ref)
+            | (Project.name == project_ref),
+        )
+    )
+
+
+async def get_project_by_ref_for_agent(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    project_ref: str,
+) -> ProjectResponse:
+    """Resolve a project by id/external_ref/slug/name and enforce read permission."""
+    project = await _find_project_by_ref(
+        db, application_id=agent.application_id, project_ref=project_ref
+    )
+    if project is None:
+        raise ProjectNotFoundError("Project not found")
+    _p, namespace, state = await _get_project_and_namespace(
+        db, agent=agent, project_id=project.id
+    )
+    await _authorize_project(db, agent=agent, namespace=namespace, operation="read")
+    return serialize_project(project, state_version=state.version)
+
+
+async def ensure_project_for_agent(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    payload: ProjectCreateRequest,
+) -> EnsureProjectResponse:
+    """Get-or-create a project keyed by external_ref, then slug, then name.
+
+    Agents call this at session start with a stable ref (e.g. a git remote URL) so
+    every agent converges on the same project without coordinating out of band.
+    """
+    if not agent.is_active:
+        raise ProjectPermissionDeniedError("Agent is inactive")
+
+    existing: Project | None = None
+    for ref in (payload.external_ref, payload.slug, payload.name):
+        if ref is None:
+            continue
+        existing = await _find_project_by_ref(
+            db, application_id=agent.application_id, project_ref=ref
+        )
+        if existing is not None:
+            break
+    if existing is not None:
+        # If an external_ref was supplied and the name-matched project lacks it,
+        # adopt the ref so future lookups resolve deterministically.
+        if (
+            payload.external_ref is not None
+            and existing.external_ref is None
+            and existing.external_ref != payload.external_ref
+        ):
+            existing.external_ref = payload.external_ref
+            await db.commit()
+            await db.refresh(existing)
+        _p, _ns, state = await _get_project_and_namespace(
+            db, agent=agent, project_id=existing.id
+        )
+        await _authorize_project(db, agent=agent, namespace=_ns, operation="read")
+        return EnsureProjectResponse(
+            project=serialize_project(existing, state_version=state.version),
+            created=False,
+        )
+
+    project, state, _namespace = await _create_project_records(
+        db,
+        application_id=agent.application_id,
+        payload=payload,
+        agent_id=agent.id,
+    )
+    logger.info(
+        "Ensured project_id=%s agent_id=%s created=True",
+        project.id,
+        agent.id,
+    )
+    return EnsureProjectResponse(
+        project=serialize_project(project, state_version=state.version),
+        created=True,
+    )
 
 
 async def create_project_for_agent(
@@ -370,6 +512,9 @@ async def update_project_for_agent(
     if "status" in payload.model_fields_set and payload.status is not None:
         project.status = payload.status
         changed.append("status")
+    if "external_ref" in payload.model_fields_set:
+        project.external_ref = payload.external_ref
+        changed.append("external_ref")
 
     db.add(
         ProjectEvent(

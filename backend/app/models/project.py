@@ -30,6 +30,10 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
     __table_args__ = (
         UniqueConstraint("application_id", "name"),
+        UniqueConstraint("application_id", "slug", name="uq_projects_app_slug"),
+        UniqueConstraint(
+            "application_id", "external_ref", name="uq_projects_app_external_ref"
+        ),
         UniqueConstraint("namespace_id"),
         UniqueConstraint("id", "application_id"),
         ForeignKeyConstraint(
@@ -43,6 +47,8 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     application_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     namespace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    slug: Mapped[str] = mapped_column(String(120), nullable=False)
+    external_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         String(32),

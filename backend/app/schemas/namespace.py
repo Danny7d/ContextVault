@@ -87,3 +87,18 @@ class NamespaceListResponse(BaseModel):
 
     items: list[NamespaceResponse]
     total: int
+
+
+class AgentNamespaceResponse(NamespaceResponse):
+    """Namespace visible to an authenticated agent, with its permission flags."""
+
+    can_read: bool
+    can_write: bool
+    can_delete: bool
+
+
+class AgentNamespaceListResponse(BaseModel):
+    """Namespaces the authenticated agent holds any permission on."""
+
+    items: list[AgentNamespaceResponse]
+    total: int

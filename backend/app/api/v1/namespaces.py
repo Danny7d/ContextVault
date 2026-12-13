@@ -2,8 +2,15 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from app.api.dependencies import CsrfAuth, CurrentAuth, DbSession
+from app.api.dependencies import (
+    CsrfAuth,
+    CurrentAgent,
+    CurrentAuth,
+    DbSession,
+)
 from app.schemas.namespace import (
+    AgentNamespaceListResponse,
+    AgentNamespaceResponse,
     NamespaceCreateRequest,
     NamespaceListResponse,
     NamespaceResponse,
@@ -18,6 +25,7 @@ from app.services.namespace_service import (
     delete_namespace,
     get_owned_namespace,
     list_namespaces,
+    list_namespaces_for_agent,
     update_namespace,
 )
 
@@ -26,6 +34,33 @@ app_namespaces_router = APIRouter(
     tags=["namespaces"],
 )
 router = APIRouter(prefix="/namespaces", tags=["namespaces"])
+
+
+@router.get(
+    "",
+    response_model=AgentNamespaceListResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def list_agent_namespaces(
+    agent_ctx: CurrentAgent,
+    db: DbSession,
+) -> AgentNamespaceListResponse:
+    """List namespaces the authenticated agent holds any permission on.
+
+    Machine-facing counterpart to the owner session endpoints: agents use this
+    to discover namespace IDs for memory writes and subject-token minting.
+    """
+    rows = await list_namespaces_for_agent(db, agent=agent_ctx.agent)
+    items = [
+        AgentNamespaceResponse(
+            **NamespaceResponse.model_validate(ns).model_dump(),
+            can_read=perm.can_read,
+            can_write=perm.can_write,
+            can_delete=perm.can_delete,
+        )
+        for ns, perm in rows
+    ]
+    return AgentNamespaceListResponse(items=items, total=len(items))
 
 
 @app_namespaces_router.post(

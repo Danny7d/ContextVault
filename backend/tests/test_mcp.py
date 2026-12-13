@@ -365,10 +365,12 @@ async def test_streamable_http_protocol_tools_and_authenticated_call(
         "update_memory",
         "delete_memory",
         "create_project",
+        "get_or_create_project",
         "list_projects",
         "get_project_context",
         "update_project_state",
         "append_project_event",
+        "session_briefing",
     }
     assert all(
         "subject_id" not in str(item["inputSchema"]) for item in tool_list.json()["result"]["tools"]
@@ -705,6 +707,7 @@ async def test_mcp_project_state_concurrency_and_project_namespace_authorization
             application_id=app_id,
             namespace_id=uuid.UUID(namespace_id),
             name="Shared MCP project",
+            slug="shared-mcp-project",
             description="shared structured context",
             status="active",
         )
@@ -1069,6 +1072,7 @@ async def test_api_key_developer_mode_private_subject_projects_and_owner_control
                 application_id=app_id,
                 namespace_id=uuid.UUID(namespace_id),
                 name="Developer project",
+                slug="developer-project",
                 description="private developer mode context",
                 status="active",
             )
@@ -1087,8 +1091,9 @@ async def test_api_key_developer_mode_private_subject_projects_and_owner_control
     async with application.state.session_factory() as db:
         memory = await db.get(Memory, uuid.UUID(created_id))
         assert memory is not None
-        assert memory.subject_id == f"mcp:developer:v1:{agent_id}"
-        assert memory.subject_id is not None
+        # Developer-mode memories are shared (subject_id NULL) so every
+        # authorized agent in the namespace can read them.
+        assert memory.subject_id is None
     updated = await _call_tool(
         client,
         api_key,

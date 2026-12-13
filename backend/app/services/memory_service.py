@@ -77,7 +77,7 @@ def _enforce_subject_scope_for_memory(
     raise MemoryNotFoundError("Memory not found")
 
 
-def serialize_memory(memory: Memory) -> MemoryResponse:
+def serialize_memory(memory: Memory, *, deduplicated: bool = False) -> MemoryResponse:
     """Serialize a `Memory` ORM row without exposing vectors or internal DB fields."""
     return MemoryResponse(
         id=memory.id,
@@ -93,6 +93,7 @@ def serialize_memory(memory: Memory) -> MemoryResponse:
         expires_at=memory.expires_at,
         created_at=memory.created_at,
         updated_at=memory.updated_at,
+        deduplicated=deduplicated,
     )
 
 
@@ -203,6 +204,48 @@ async def _claim_idempotency_key(
     )
 
 
+async def _find_duplicate_memory(
+    db: AsyncSession,
+    *,
+    settings: Settings,
+    embedding_provider: EmbeddingProvider,
+    application_id: uuid.UUID,
+    namespace_id: uuid.UUID,
+    subject_id: str | None,
+    vector: list[float],
+) -> Memory | None:
+    """Return the closest active memory when cosine similarity exceeds the threshold.
+
+    Duplicates are only matched within the same subject scope: shared
+    (`subject_id IS NULL`) and subject-tagged memories are different audiences.
+    """
+    threshold = settings.MEMORY_DEDUPE_SIMILARITY
+    if threshold <= 0:
+        return None
+    max_distance = 1.0 - threshold
+    now = datetime.now(UTC)
+    distance_expr = MemoryEmbedding.embedding.cosine_distance(vector)
+    stmt = (
+        select(Memory)
+        .join(MemoryEmbedding, MemoryEmbedding.memory_id == Memory.id)
+        .where(
+            Memory.application_id == application_id,
+            Memory.namespace_id == namespace_id,
+            Memory.subject_id == subject_id,
+            Memory.archived_at.is_(None),
+            or_(Memory.expires_at.is_(None), Memory.expires_at > now),
+            MemoryEmbedding.provider == embedding_provider.provider_name,
+            MemoryEmbedding.model == embedding_provider.model_name,
+            MemoryEmbedding.model_version == embedding_provider.model_version,
+            MemoryEmbedding.dimensions == embedding_provider.dimensions,
+            distance_expr <= max_distance,
+        )
+        .order_by(distance_expr.asc(), Memory.created_at.desc())
+        .limit(1)
+    )
+    return await db.scalar(stmt)
+
+
 async def create_memory_for_agent(
     db: AsyncSession,
     *,
@@ -277,6 +320,41 @@ async def create_memory_for_agent(
 
     try:
         vector = await embedding_provider.embed_text(payload.content, task_type="document")
+
+        duplicate = await _find_duplicate_memory(
+            db,
+            settings=settings,
+            embedding_provider=embedding_provider,
+            application_id=agent.application_id,
+            namespace_id=namespace.id,
+            subject_id=effective_subject_id,
+            vector=vector,
+        )
+        if duplicate is not None:
+            response_model = serialize_memory(duplicate, deduplicated=True)
+            if claim_id is not None:
+                completed_expires = datetime.now(UTC) + timedelta(
+                    hours=settings.IDEMPOTENCY_TTL_HOURS
+                )
+                await db.execute(
+                    update(IdempotencyKey)
+                    .where(IdempotencyKey.id == claim_id)
+                    .values(
+                        status="completed",
+                        status_code=201,
+                        response_body=response_model.model_dump(mode="json"),
+                        expires_at=completed_expires,
+                        updated_at=func.now(),
+                    )
+                )
+            await db.commit()
+            logger.info(
+                "Deduplicated memory write namespace_id=%s agent_id=%s existing_id=%s",
+                namespace.id,
+                agent.id,
+                duplicate.id,
+            )
+            return response_model, False
 
         memory = Memory(
             application_id=agent.application_id,

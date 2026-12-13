@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from app.api.dependencies import CsrfAuth, CurrentAgent, CurrentAuth, DbSession
 from app.schemas.project import (
     PROJECT_EVENT_TYPES,
+    EnsureProjectResponse,
     ProjectContextResponse,
     ProjectCreateRequest,
     ProjectEventCreateRequest,
@@ -26,6 +27,7 @@ from app.services.project_service import (
     append_event_for_agent,
     create_project_for_agent,
     create_project_for_owner,
+    ensure_project_for_agent,
     get_project_context_for_agent,
     get_project_for_agent,
     get_state_for_agent,
@@ -66,6 +68,27 @@ async def create_project(
     """Create a project with its dedicated namespace, initial state, and event atomically."""
     try:
         return await create_project_for_agent(db, agent=agent_ctx.agent, payload=payload)
+    except (ProjectConflictError, ProjectPermissionDeniedError) as exc:
+        _raise_project_http_error(exc)
+
+
+@router.post(
+    "/ensure",
+    response_model=EnsureProjectResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def ensure_project(
+    payload: ProjectCreateRequest,
+    agent_ctx: CurrentAgent,
+    db: DbSession,
+) -> EnsureProjectResponse:
+    """Get-or-create a project resolved by external_ref, then slug, then name.
+
+    Agents call this with a stable ref (e.g. a git remote URL) so every agent
+    converges on the same project without out-of-band coordination.
+    """
+    try:
+        return await ensure_project_for_agent(db, agent=agent_ctx.agent, payload=payload)
     except (ProjectConflictError, ProjectPermissionDeniedError) as exc:
         _raise_project_http_error(exc)
 

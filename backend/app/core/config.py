@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     # Memory lifecycle & idempotency (ADR-007)
     MEMORY_MAX_CONTENT_LENGTH: int = Field(default=32768, ge=1, le=1000000)
     IDEMPOTENCY_TTL_HOURS: int = Field(default=24, ge=1, le=720)
+    # Write-time near-duplicate detection: cosine similarity at or above this
+    # threshold returns the existing memory instead of inserting a copy.
+    # Set to 0 to disable deduplication.
+    MEMORY_DEDUPE_SIMILARITY: float = Field(default=0.95, ge=0.0, le=1.0)
 
     # Hybrid retrieval & RRF ranking (ADR-014)
     HYBRID_SEARCH_VECTOR_CANDIDATES: int = Field(default=100, ge=1, le=500)

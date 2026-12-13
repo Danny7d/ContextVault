@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import slugify_name
-from app.models.agent import Namespace
+from app.models.agent import Agent, AgentNamespacePermission, Namespace
 from app.models.user import Application
 from app.services.application_service import get_owned_application
 
@@ -77,6 +77,33 @@ async def list_namespaces(
         .order_by(Namespace.created_at.desc(), Namespace.id.desc())
     )
     return list(result.all())
+
+
+async def list_namespaces_for_agent(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+) -> list[tuple[Namespace, AgentNamespacePermission]]:
+    """List namespaces the agent holds any permission on, with the permission row."""
+    if not agent.is_active:
+        return []
+    rows = (
+        await db.execute(
+            select(Namespace, AgentNamespacePermission)
+            .join(
+                AgentNamespacePermission,
+                (AgentNamespacePermission.namespace_id == Namespace.id)
+                & (AgentNamespacePermission.application_id == Namespace.application_id),
+            )
+            .where(
+                AgentNamespacePermission.agent_id == agent.id,
+                AgentNamespacePermission.application_id == agent.application_id,
+                Namespace.application_id == agent.application_id,
+            )
+            .order_by(Namespace.created_at.desc(), Namespace.id.desc())
+        )
+    ).all()
+    return [(row[0], row[1]) for row in rows]
 
 
 async def get_owned_namespace(

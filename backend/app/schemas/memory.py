@@ -217,6 +217,7 @@ class MemoryResponse(BaseModel):
     expires_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    deduplicated: bool = False
 
 
 class MemoryListResponse(BaseModel):

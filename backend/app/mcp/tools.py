@@ -30,6 +30,7 @@ from app.services.memory_service import (
     create_memory_for_agent,
     delete_memory_for_agent,
     get_memory_for_agent,
+    list_memories_for_agent,
     update_memory_for_agent,
 )
 from app.services.project_service import (
@@ -39,6 +40,8 @@ from app.services.project_service import (
     ProjectStateConflictError,
     append_event_for_agent,
     create_project_for_agent,
+    ensure_project_for_agent,
+    get_project_by_ref_for_agent,
     get_project_context_for_agent,
     list_projects_for_agent,
     update_state_for_agent,
@@ -79,10 +82,12 @@ def build_mcp_server() -> MCPServer:
         update_memory,
         delete_memory,
         create_project,
+        get_or_create_project,
         list_projects,
         get_project_context,
         update_project_state,
         append_project_event,
+        session_briefing,
     ):
         server.add_tool(handler)
     return server
@@ -93,7 +98,7 @@ class McpToolRuntime:
     integration: McpIntegration | None
     agent: Agent
     namespace_ids: frozenset[uuid.UUID]
-    subject_scope: SubjectScope
+    subject_scope: SubjectScope | None
 
 
 def _request_dependencies() -> tuple[McpPrincipal, Any, Any, Any]:
@@ -182,6 +187,17 @@ async def _resolve_runtime(
         )
         if subject_scope is not None:
             authorized_namespace_ids.intersection_update(subject_scope.namespace_ids)
+        if api_key.mcp_mode == "developer" and principal.subject_scope is None:
+            # Developer-mode keys are trusted agent identities: namespace
+            # permissions are the boundary, so memory access is agent-scoped
+            # across all subjects (writes land as shared subject_id=NULL rows
+            # unless the caller tags a subject explicitly).
+            return McpToolRuntime(
+                integration=None,
+                agent=agent,
+                namespace_ids=frozenset(authorized_namespace_ids),
+                subject_scope=None,
+            )
         runtime_scope = SubjectScope(
             subject_id=principal.subject_id,
             namespace_ids=frozenset(authorized_namespace_ids),
@@ -339,6 +355,7 @@ def _memory_result(memory: Any) -> dict[str, Any]:
         "expires_at": memory.expires_at.isoformat() if memory.expires_at else None,
         "created_at": memory.created_at.isoformat(),
         "updated_at": memory.updated_at.isoformat(),
+        "deduplicated": getattr(memory, "deduplicated", False),
     }
 
 
@@ -376,7 +393,12 @@ async def create_memory(
     importance_score: float = 0.5,
     expires_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Create a personal memory in an authorized namespace for the authenticated user."""
+    """Create a memory in an authorized namespace.
+
+    Developer-mode keys share the namespace across all agents: memories are
+    written as shared (subject_id=NULL) rows visible to every authorized agent.
+    Customer-scoped tokens always write under their verified subject.
+    """
     principal, settings, session_factory, application = _request_dependencies()
     try:
         async with session_factory() as db:
@@ -422,7 +444,11 @@ async def search_memories(
     created_before: datetime | None = None,
     limit: int = 10,
 ) -> dict[str, Any]:
-    """Search this user's memories using ContextVault's filtered hybrid retrieval."""
+    """Search memories using ContextVault's filtered hybrid retrieval.
+
+    Developer-mode keys search across all subjects in authorized namespaces.
+    Customer-scoped tokens always search only their verified subject.
+    """
     if not 1 <= limit <= MAX_MCP_SEARCH_LIMIT:
         raise ToolError(f"limit must be between 1 and {MAX_MCP_SEARCH_LIMIT}")
     principal, settings, session_factory, application = _request_dependencies()
@@ -601,6 +627,52 @@ async def create_project(
 
 
 @mcp.tool()
+async def get_or_create_project(
+    name: str,
+    description: str | None = None,
+    slug: str | None = None,
+    external_ref: str | None = None,
+    status: Literal["active", "on_hold", "completed", "archived"] = "active",
+) -> dict[str, Any]:
+    """Get-or-create a project resolved by external_ref, then slug, then name.
+
+    Pass a stable external_ref (e.g. the repository's git remote URL) so every
+    agent converges on the same project. Returns {"project": ..., "created": bool}.
+    Developer-mode API keys only.
+    """
+    principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
+    if principal.integration_id is not None:
+        raise ToolError("Project creation is not available to OAuth integrations")
+    try:
+        payload = ProjectCreateRequest(
+            name=name,
+            description=description,
+            slug=slug,
+            external_ref=external_ref,
+            status=status,
+        )
+    except Exception as exc:
+        raise ToolError(f"Invalid project payload: {exc}") from exc
+    try:
+        async with session_factory() as db:
+            runtime = await _resolve_runtime(db, principal, operation="write")
+            result = await ensure_project_for_agent(
+                db, agent=runtime.agent, payload=payload
+            )
+            return result.model_dump(mode="json")
+    except ProjectConflictError as exc:
+        raise ToolError(str(exc)) from exc
+    except ProjectPermissionDeniedError as exc:
+        raise ToolError("Project operation is not authorized") from exc
+    except ToolError:
+        raise
+    except Exception as exc:
+        logger.warning("MCP get_or_create_project failed: %s", type(exc).__name__)
+        raise ToolError("Project operation failed") from exc
+
+
+@mcp.tool()
 async def list_projects(limit: int = 20, offset: int = 0) -> dict[str, Any]:
     """List projects in this integration's authorized namespaces."""
     if not 1 <= limit <= MAX_MCP_PROJECT_PAGE_SIZE or offset < 0:
@@ -741,3 +813,109 @@ async def append_project_event(
     except Exception as exc:
         logger.warning("MCP append_project_event failed: %s", type(exc).__name__)
         raise ToolError("Project event append failed") from exc
+
+
+MAX_MCP_BRIEFING_MEMORIES = 10
+
+
+@mcp.tool()
+async def session_briefing(
+    project_ref: str | None = None,
+    query: str | None = None,
+    memory_limit: int = 5,
+) -> dict[str, Any]:
+    """One-call session start: project context plus relevant memories.
+
+    Resolve a project by id, external_ref, slug, or name. Without project_ref,
+    returns recent memories across all readable namespaces. When query is given,
+    memories are ranked by hybrid search instead of recency. Developer-mode keys
+    see memories across all subjects in authorized namespaces.
+    """
+    if not 1 <= memory_limit <= MAX_MCP_BRIEFING_MEMORIES:
+        raise ToolError(
+            f"memory_limit must be between 1 and {MAX_MCP_BRIEFING_MEMORIES}"
+        )
+    principal, settings, session_factory, application = _request_dependencies()
+    try:
+        async with session_factory() as db:
+            runtime = await _resolve_runtime(db, principal, operation="read")
+
+            project_context = None
+            namespace_id: uuid.UUID | None = None
+            if project_ref is not None:
+                _ensure_project_tools_allowed(principal)
+                project = await get_project_by_ref_for_agent(
+                    db, agent=runtime.agent, project_ref=project_ref
+                )
+                await _ensure_project_integration_scope(
+                    db, principal=principal, project_id=project.id
+                )
+                project_context = await get_project_context_for_agent(
+                    db,
+                    agent=runtime.agent,
+                    project_id=project.id,
+                    recent_events_limit=MAX_MCP_CONTEXT_EVENTS,
+                )
+                namespace_id = project.namespace_id
+
+            if query is not None:
+                request = MemorySearchRequest(
+                    query=query,
+                    namespace_id=namespace_id,
+                    subject_id=None,
+                    limit=memory_limit,
+                    offset=0,
+                )
+                search_result = await search_memories_for_agent(
+                    db,
+                    settings=settings,
+                    embedding_provider=(
+                        application.state.embedding_provider
+                        if getattr(application.state, "embedding_provider", None)
+                        is not None
+                        else get_embedding_provider(settings)
+                    ),
+                    agent=runtime.agent,
+                    payload=request,
+                    subject_scope=runtime.subject_scope,
+                )
+                memories = {
+                    "items": [
+                        _memory_search_result(item) for item in search_result.items
+                    ],
+                    "total": search_result.total,
+                }
+            else:
+                items, total = await list_memories_for_agent(
+                    db,
+                    agent=runtime.agent,
+                    namespace_id=namespace_id,
+                    subject_id=None,
+                    tags=None,
+                    created_after=None,
+                    created_before=None,
+                    expires_before=None,
+                    limit=memory_limit,
+                    offset=0,
+                    subject_scope=runtime.subject_scope,
+                )
+                memories = {
+                    "items": [_memory_result(item) for item in items],
+                    "total": total,
+                }
+
+            return {
+                "project": (
+                    project_context.model_dump(mode="json")
+                    if project_context is not None
+                    else None
+                ),
+                "memories": memories,
+            }
+    except ToolError:
+        raise
+    except (ProjectNotFoundError, ProjectPermissionDeniedError) as exc:
+        raise ToolError("Project not found or not authorized") from exc
+    except Exception as exc:
+        logger.warning("MCP session_briefing failed: %s", type(exc).__name__)
+        raise ToolError("Session briefing failed") from exc
