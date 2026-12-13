@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -155,7 +156,14 @@ class ApiKeyResponse(BaseModel):
     last_used_at: datetime | None
     expires_at: datetime | None
     revoked_at: datetime | None
+    mcp_mode: Literal["customer", "developer"]
     created_at: datetime
+
+
+class ApiKeyModeUpdateRequest(BaseModel):
+    """Owner-controlled mode for using this API key through MCP."""
+
+    mcp_mode: Literal["customer", "developer"]
 
 
 class ApiKeyCreateResponse(ApiKeyResponse):

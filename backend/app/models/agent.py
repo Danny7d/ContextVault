@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -150,6 +151,7 @@ class ApiKey(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "api_keys"
     __table_args__ = (
         UniqueConstraint("id", "agent_id", "application_id"),
+        CheckConstraint("mcp_mode IN ('customer', 'developer')", name="mcp_mode"),
         ForeignKeyConstraint(
             ["agent_id", "application_id"],
             ["agents.id", "agents.application_id"],
@@ -166,6 +168,9 @@ class ApiKey(UUIDPrimaryKeyMixin, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    mcp_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="customer", server_default="customer"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

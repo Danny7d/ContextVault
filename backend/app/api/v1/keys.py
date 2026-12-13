@@ -7,6 +7,7 @@ from app.schemas.agent import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
     ApiKeyListResponse,
+    ApiKeyModeUpdateRequest,
     ApiKeyResponse,
 )
 from app.services.agent_service import (
@@ -124,4 +125,29 @@ async def delete_or_revoke_api_key(
             detail="API key not found",
         ) from exc
 
+    return ApiKeyResponse.model_validate(api_key)
+
+
+@router.patch(
+    "/{key_id}/mcp-mode",
+    response_model=ApiKeyResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def update_api_key_mcp_mode(
+    key_id: uuid.UUID,
+    payload: ApiKeyModeUpdateRequest,
+    auth: CsrfAuth,
+    db: DbSession,
+) -> ApiKeyResponse:
+    """Change MCP mode only for a key owned by the authenticated human user."""
+    try:
+        api_key = await get_owned_api_key(db, owner_id=auth.user.id, key_id=key_id)
+    except ApiKeyNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="API key not found",
+        ) from exc
+    api_key.mcp_mode = payload.mcp_mode
+    await db.commit()
+    await db.refresh(api_key)
     return ApiKeyResponse.model_validate(api_key)

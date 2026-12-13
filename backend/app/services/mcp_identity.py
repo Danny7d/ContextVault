@@ -22,7 +22,17 @@ from app.core.config import Settings
 from app.models.agent import Agent, ApiKey
 from app.models.mcp_integration import McpIntegration
 from app.models.user import Application, User
-from app.services.machine_auth_service import RateLimitStatus, enforce_agent_rate_limit
+from app.services.machine_auth_service import (
+    InvalidApiKeyError,
+    RateLimitStatus,
+    authenticate_agent_api_key,
+    enforce_agent_rate_limit,
+)
+from app.services.subject_token_service import (
+    InvalidSubjectTokenError,
+    SubjectScope,
+    verify_subject_token,
+)
 
 logger = logging.getLogger(__name__)
 MAX_EXTERNAL_TOKEN_BYTES = 16384
@@ -87,13 +97,15 @@ async def _resolve_public_addresses(host: str, port: int) -> list[str]:
 
 @dataclass(frozen=True)
 class McpPrincipal:
-    integration_id: UUID
+    integration_id: UUID | None
     application_id: UUID
     agent_id: UUID
     api_key_id: UUID
     subject_id: str
     oauth_scopes: frozenset[str]
     shared_memory_read: bool
+    api_key_mode: str | None = None
+    subject_scope: SubjectScope | None = None
     app: object | None = None
 
 
@@ -368,13 +380,66 @@ class McpIdentityMiddleware:
 
         session_factory = application.state.session_factory
         verifier: ExternalJwtVerifier = application.state.mcp_jwt_verifier
+        principal: McpPrincipal | None = None
         try:
             async with session_factory() as db:
                 verified = await verifier.verify(db, settings, parts[1])
-                if verified is None:
-                    await self._unauthorized(send, scope)
-                    return
-                principal, integration, agent, api_key, application_record = verified
+                if verified is not None:
+                    principal, integration, agent, api_key, application_record = verified
+                else:
+                    try:
+                        application_record, agent, api_key = await authenticate_agent_api_key(
+                            db, settings, raw_api_key=parts[1]
+                        )
+                    except InvalidApiKeyError:
+                        await self._unauthorized(send, scope)
+                        return
+                    owner = await db.scalar(
+                        select(User).where(User.id == application_record.user_id)
+                    )
+                    if owner is None or not owner.is_active:
+                        await self._unauthorized(send, scope)
+                        return
+                    raw_subject_token = headers.get(b"x-subject-token")
+                    subject_scope: SubjectScope | None = None
+                    if raw_subject_token is None:
+                        if api_key.mcp_mode == "customer":
+                            await self._unauthorized(send, scope)
+                            return
+                    else:
+                        try:
+                            token_value = raw_subject_token.decode("latin-1").strip()
+                            if not token_value:
+                                raise InvalidSubjectTokenError("Invalid subject token")
+                            subject_scope = verify_subject_token(
+                                settings,
+                                token_value,
+                                application_id=application_record.id,
+                                agent_id=agent.id,
+                                api_key_id=api_key.id,
+                            )
+                        except (UnicodeError, InvalidSubjectTokenError):
+                            await self._unauthorized(send, scope)
+                            return
+                    if api_key.mcp_mode not in {"customer", "developer"}:
+                        await self._unauthorized(send, scope)
+                        return
+                    private_subject_id = f"mcp:developer:v1:{agent.id}"
+                    principal = McpPrincipal(
+                        integration_id=None,
+                        application_id=application_record.id,
+                        agent_id=agent.id,
+                        api_key_id=api_key.id,
+                        subject_id=(
+                            subject_scope.subject_id
+                            if subject_scope is not None
+                            else private_subject_id
+                        ),
+                        oauth_scopes=frozenset(),
+                        shared_memory_read=False,
+                        api_key_mode=api_key.mcp_mode,
+                        subject_scope=subject_scope,
+                    )
                 rate_status: RateLimitStatus | None = None
                 if settings.AGENT_RATE_LIMIT_ENABLED:
                     rate_status = await enforce_agent_rate_limit(db, settings, agent_id=agent.id)
@@ -393,7 +458,7 @@ class McpIdentityMiddleware:
                     application=application_record,
                     agent=agent,
                     api_key=api_key,
-                    application_id=integration.application_id,
+                    application_id=application_record.id,
                     agent_id=agent.id,
                     api_key_id=api_key.id,
                     rate_limit=rate_status,
@@ -415,6 +480,9 @@ class McpIdentityMiddleware:
             await response(scope, receive, send)
             return
 
+        if principal is None:
+            await self._unauthorized(send, scope)
+            return
         token = set_mcp_principal(replace(principal, app=application))
         try:
             await self.app(scope, receive, send)

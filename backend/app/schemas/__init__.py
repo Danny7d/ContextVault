@@ -9,6 +9,7 @@ from app.schemas.agent import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
     ApiKeyListResponse,
+    ApiKeyModeUpdateRequest,
     ApiKeyResponse,
     PermissionUpsertRequest,
 )
@@ -70,6 +71,7 @@ __all__ = [
     "AgentNamespacePermissionResponse",
     "AgentResponse",
     "AgentUpdateRequest",
+    "ApiKeyModeUpdateRequest",
     "ApiKeyCreateRequest",
     "ApiKeyCreateResponse",
     "ApiKeyListResponse",

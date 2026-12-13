@@ -21,6 +21,7 @@ from app.models.agent import Agent, AgentNamespacePermission, ApiKey
 from app.models.mcp_integration import McpIntegration, McpIntegrationNamespace
 from app.models.memory import Memory
 from app.models.project import Project, ProjectState
+from app.models.user import Application, User
 from app.services.mcp_identity import (
     ExternalJwtVerifier,
     McpIdentityMiddleware,
@@ -152,6 +153,81 @@ async def _configure_integration(
     return integration.json()["id"], namespace_id, agent_id
 
 
+async def _configure_api_key(
+    client: httpx.AsyncClient,
+    settings: Settings,
+    *,
+    email: str,
+) -> tuple[str, str, str, str, str]:
+    registered = await client.post(
+        "/v1/auth/register",
+        json={
+            "email": email.replace("example.test", "example.com"),
+            "password": "StrongPassword123!",
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    csrf_headers = {settings.CSRF_HEADER_NAME: registered.json()["csrf_token"]}
+    application = await client.post("/v1/apps", headers=csrf_headers, json={"name": "API key MCP"})
+    assert application.status_code == 201, application.text
+    application_id = application.json()["id"]
+    agent = await client.post(
+        f"/v1/apps/{application_id}/agents", headers=csrf_headers, json={"name": "Key agent"}
+    )
+    assert agent.status_code == 201, agent.text
+    agent_id = agent.json()["id"]
+    key = await client.post(
+        f"/v1/agents/{agent_id}/keys", headers=csrf_headers, json={"name": "MCP customer key"}
+    )
+    assert key.status_code == 201, key.text
+    namespace = await client.post(
+        f"/v1/apps/{application_id}/namespaces",
+        headers=csrf_headers,
+        json={"name": "Customer memories", "slug": "customer-memories"},
+    )
+    assert namespace.status_code == 201, namespace.text
+    namespace_id = namespace.json()["id"]
+    permission = await client.put(
+        f"/v1/agents/{agent_id}/namespaces/{namespace_id}/permissions",
+        headers=csrf_headers,
+        json={"can_read": True, "can_write": True, "can_delete": True},
+    )
+    assert permission.status_code == 200, permission.text
+    assert key.json()["mcp_mode"] == "customer"
+    return (
+        key.json()["id"],
+        key.json()["api_key"],
+        namespace_id,
+        agent_id,
+        csrf_headers[settings.CSRF_HEADER_NAME],
+    )
+
+
+async def _issue_subject_token(
+    client: httpx.AsyncClient,
+    api_key: str,
+    namespace_ids: list[str],
+    *,
+    subject_id: str,
+    operations: list[str] | None = None,
+    include_shared: bool = False,
+) -> str:
+    payload: dict[str, object] = {
+        "subject_id": subject_id,
+        "namespace_ids": namespace_ids,
+        "include_shared": include_shared,
+    }
+    if operations is not None:
+        payload["operations"] = operations
+    response = await client.post(
+        "/v1/subject-tokens",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["subject_token"]
+
+
 def _signed_token(
     private_key: rsa.RSAPrivateKey,
     *,
@@ -204,15 +280,18 @@ async def _rpc(
     request_id: int,
     method: str,
     params: dict[str, object],
+    extra_headers: dict[str, str] | None = None,
 ) -> httpx.Response:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+    headers.update(extra_headers or {})
     return await client.post(
         "/mcp",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "MCP-Protocol-Version": "2025-11-25",
-        },
+        headers=headers,
         json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
     )
 
@@ -224,6 +303,7 @@ async def _call_tool(
     request_id: int,
     name: str,
     arguments: dict[str, object],
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, object]:
     response = await _rpc(
         client,
@@ -231,6 +311,7 @@ async def _call_tool(
         request_id=request_id,
         method="tools/call",
         params={"name": name, "arguments": arguments},
+        extra_headers=extra_headers,
     )
     assert response.status_code == 200, response.text
     return response.json()["result"]
@@ -718,6 +799,441 @@ async def test_mcp_project_state_concurrency_and_project_namespace_authorization
         arguments={"project_id": str(project_id)},
     )
     assert no_grant["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_api_key_customer_mode_requires_bound_token_and_isolates_memories(
+    mcp_env: tuple[httpx.AsyncClient, Settings, object],
+) -> None:
+    client, settings, application = mcp_env
+    key_id, api_key, namespace_id, agent_id, csrf = await _configure_api_key(
+        client, settings, email="mcp-key-customer@example.test"
+    )
+    application.state.embedding_provider = FakeEmbeddingProvider()
+    absent = await _rpc(client, api_key, request_id=1, method="tools/list", params={})
+    assert absent.status_code == 401
+
+    token_a = await _issue_subject_token(
+        client, api_key, [namespace_id], subject_id="customer-A", include_shared=True
+    )
+    token_b = await _issue_subject_token(client, api_key, [namespace_id], subject_id="customer-B")
+    headers_a = {"X-Subject-Token": token_a}
+    headers_b = {"X-Subject-Token": token_b}
+    async with application.state.session_factory() as db:
+        api_key_record = await db.get(ApiKey, uuid.UUID(key_id))
+        assert api_key_record is not None
+        application_id = api_key_record.application_id
+    restricted_namespace = await client.post(
+        f"/v1/apps/{application_id}/namespaces",
+        headers={settings.CSRF_HEADER_NAME: csrf},
+        json={"name": "Restricted customer memories", "slug": "restricted-mcp"},
+    )
+    assert restricted_namespace.status_code == 201, restricted_namespace.text
+    restricted_namespace_id = restricted_namespace.json()["id"]
+    permission = await client.put(
+        f"/v1/agents/{agent_id}/namespaces/{restricted_namespace_id}/permissions",
+        headers={settings.CSRF_HEADER_NAME: csrf},
+        json={"can_read": True, "can_write": True, "can_delete": True},
+    )
+    assert permission.status_code == 200, permission.text
+    out_of_scope = await _call_tool(
+        client,
+        api_key,
+        request_id=32,
+        name="create_memory",
+        arguments={"namespace_id": restricted_namespace_id, "content": "out of token scope"},
+        extra_headers=headers_a,
+    )
+    assert out_of_scope["isError"] is True
+    memory_a = await _call_tool(
+        client,
+        api_key,
+        request_id=2,
+        name="create_memory",
+        arguments={"namespace_id": namespace_id, "content": "A private coral marker"},
+        extra_headers=headers_a,
+    )
+    memory_b = await _call_tool(
+        client,
+        api_key,
+        request_id=3,
+        name="create_memory",
+        arguments={"namespace_id": namespace_id, "content": "B private violet marker"},
+        extra_headers=headers_b,
+    )
+    assert memory_a["isError"] is False, memory_a
+    assert memory_b["isError"] is False, memory_b
+    memory_a_id = memory_a["structuredContent"]["id"]
+    memory_b_id = memory_b["structuredContent"]["id"]
+
+    denied_read = await _call_tool(
+        client,
+        api_key,
+        request_id=4,
+        name="get_memory",
+        arguments={"memory_id": memory_b_id},
+        extra_headers=headers_a,
+    )
+    assert denied_read["isError"] is True
+    search = await _call_tool(
+        client,
+        api_key,
+        request_id=5,
+        name="search_memories",
+        arguments={"query": "violet marker"},
+        extra_headers=headers_a,
+    )
+    assert search["isError"] is False
+    search_items = search["structuredContent"]["items"]
+    assert all(item["id"] != memory_b_id for item in search_items)
+    assert all(item["content"] != "B private violet marker" for item in search_items)
+    denied_update = await _call_tool(
+        client,
+        api_key,
+        request_id=6,
+        name="update_memory",
+        arguments={"memory_id": memory_b_id, "content": "A changed B's memory"},
+        extra_headers=headers_a,
+    )
+    assert denied_update["isError"] is True
+    denied_delete = await _call_tool(
+        client,
+        api_key,
+        request_id=7,
+        name="delete_memory",
+        arguments={"memory_id": memory_b_id},
+        extra_headers=headers_a,
+    )
+    assert denied_delete["isError"] is True
+    own_memory = await _call_tool(
+        client,
+        api_key,
+        request_id=8,
+        name="get_memory",
+        arguments={"memory_id": memory_a_id},
+        extra_headers=headers_a,
+    )
+    assert own_memory["isError"] is False
+
+    read_only_token = await _issue_subject_token(
+        client, api_key, [namespace_id], subject_id="read-only", operations=["read"]
+    )
+    denied_write = await _call_tool(
+        client,
+        api_key,
+        request_id=9,
+        name="create_memory",
+        arguments={"namespace_id": namespace_id, "content": "must not write"},
+        extra_headers={"X-Subject-Token": read_only_token},
+    )
+    assert denied_write["isError"] is True
+
+    shared_id = uuid.uuid4()
+    async with application.state.session_factory() as db:
+        memory = await db.get(Memory, uuid.UUID(memory_a_id))
+        assert memory is not None
+        db.add(
+            Memory(
+                id=shared_id,
+                application_id=memory.application_id,
+                namespace_id=uuid.UUID(namespace_id),
+                subject_id=None,
+                content="organization shared but hidden",
+                metadata_={},
+                tags=[],
+                importance_score=0.5,
+            )
+        )
+        await db.commit()
+    hidden_shared = await _call_tool(
+        client,
+        api_key,
+        request_id=10,
+        name="get_memory",
+        arguments={"memory_id": str(shared_id)},
+        extra_headers=headers_a,
+    )
+    assert hidden_shared["isError"] is True
+
+    project_calls = [
+        ("list_projects", {}),
+        ("get_project_context", {"project_id": str(uuid.uuid4())}),
+        (
+            "update_project_state",
+            {"project_id": str(uuid.uuid4()), "state": {"objective": "x"}, "expected_version": 1},
+        ),
+        (
+            "append_project_event",
+            {"project_id": str(uuid.uuid4()), "event_type": "note_added"},
+        ),
+    ]
+    for index, (tool_name, arguments) in enumerate(project_calls, start=11):
+        result = await _call_tool(
+            client,
+            api_key,
+            request_id=index,
+            name=tool_name,
+            arguments=arguments,
+            extra_headers=headers_a,
+        )
+        assert result["isError"] is True
+
+    expired = jwt.encode(
+        {
+            "iss": "contextvault",
+            "typ": "cv_subject_token",
+            "sub": "customer-A",
+            "aid": str(memory.application_id),
+            "agt": agent_id,
+            "akid": key_id,
+            "ns": [namespace_id],
+            "ops": ["read"],
+            "shared": False,
+            "jti": "expired-test-token",
+            "iat": int(time.time()) - 120,
+            "exp": int(time.time()) - 60,
+        },
+        settings.effective_jwt_secret,
+        algorithm="HS256",
+    )
+    for bad_token in ("not-a-token", expired):
+        rejected = await _rpc(
+            client,
+            api_key,
+            request_id=30,
+            method="tools/list",
+            params={},
+            extra_headers={"X-Subject-Token": bad_token},
+        )
+        assert rejected.status_code == 401
+
+    second_key = await client.post(
+        f"/v1/agents/{agent_id}/keys",
+        headers={settings.CSRF_HEADER_NAME: csrf},
+        json={"name": "Wrong binding"},
+    )
+    assert second_key.status_code == 201, second_key.text
+    wrong_key = await _rpc(
+        client,
+        second_key.json()["api_key"],
+        request_id=31,
+        method="tools/list",
+        params={},
+        extra_headers=headers_a,
+    )
+    assert wrong_key.status_code == 401
+
+    async with httpx.AsyncClient(
+        transport=client._transport, base_url="http://testserver"
+    ) as outsider:
+        registered = await outsider.post(
+            "/v1/auth/register",
+            json={"email": "mcp-key-outsider@example.com", "password": "StrongPassword123!"},
+        )
+        assert registered.status_code == 201
+        denied_mode_change = await outsider.patch(
+            f"/v1/keys/{key_id}/mcp-mode",
+            headers={settings.CSRF_HEADER_NAME: registered.json()["csrf_token"]},
+            json={"mcp_mode": "developer"},
+        )
+        assert denied_mode_change.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_api_key_developer_mode_private_subject_projects_and_owner_control(
+    mcp_env: tuple[httpx.AsyncClient, Settings, object],
+) -> None:
+    client, settings, application = mcp_env
+    key_id, api_key, namespace_id, agent_id, csrf = await _configure_api_key(
+        client, settings, email="mcp-key-developer@example.test"
+    )
+    mode = await client.patch(
+        f"/v1/keys/{key_id}/mcp-mode",
+        headers={settings.CSRF_HEADER_NAME: csrf},
+        json={"mcp_mode": "developer"},
+    )
+    assert mode.status_code == 200, mode.text
+    assert mode.json()["mcp_mode"] == "developer"
+    application.state.embedding_provider = FakeEmbeddingProvider()
+
+    async with application.state.session_factory() as db:
+        app_id = await db.scalar(
+            select(Agent.application_id).where(Agent.id == uuid.UUID(agent_id))
+        )
+        project_id = uuid.uuid4()
+        db.add(
+            Project(
+                id=project_id,
+                application_id=app_id,
+                namespace_id=uuid.UUID(namespace_id),
+                name="Developer project",
+                description="private developer mode context",
+                status="active",
+            )
+        )
+        db.add(ProjectState(project_id=project_id, objective="developer objective"))
+        await db.commit()
+
+    created = await _call_tool(
+        client,
+        api_key,
+        request_id=1,
+        name="create_memory",
+        arguments={"namespace_id": namespace_id, "content": "developer only"},
+    )
+    created_id = created["structuredContent"]["id"]
+    async with application.state.session_factory() as db:
+        memory = await db.get(Memory, uuid.UUID(created_id))
+        assert memory is not None
+        assert memory.subject_id == f"mcp:developer:v1:{agent_id}"
+        assert memory.subject_id is not None
+    updated = await _call_tool(
+        client,
+        api_key,
+        request_id=2,
+        name="update_memory",
+        arguments={"memory_id": created_id, "content": "developer updated"},
+    )
+    assert updated["isError"] is False
+    deleted = await _call_tool(
+        client,
+        api_key,
+        request_id=3,
+        name="delete_memory",
+        arguments={"memory_id": created_id},
+    )
+    assert deleted["isError"] is False
+    projects = await _call_tool(client, api_key, request_id=4, name="list_projects", arguments={})
+    assert projects["isError"] is False
+    assert projects["structuredContent"]["total"] == 1
+    project_context = await _call_tool(
+        client,
+        api_key,
+        request_id=5,
+        name="get_project_context",
+        arguments={"project_id": str(project_id)},
+    )
+    assert project_context["isError"] is False
+    state_update = await _call_tool(
+        client,
+        api_key,
+        request_id=8,
+        name="update_project_state",
+        arguments={
+            "project_id": str(project_id),
+            "state": {"objective": "developer changed objective"},
+            "expected_version": 1,
+        },
+    )
+    assert state_update["isError"] is False
+    appended = await _call_tool(
+        client,
+        api_key,
+        request_id=9,
+        name="append_project_event",
+        arguments={"project_id": str(project_id), "event_type": "note_added"},
+    )
+    assert appended["isError"] is False
+
+    subject_token = await _issue_subject_token(
+        client, api_key, [namespace_id], subject_id="developer-customer", operations=["read"]
+    )
+    blocked_projects = await _call_tool(
+        client,
+        api_key,
+        request_id=6,
+        name="list_projects",
+        arguments={},
+        extra_headers={"X-Subject-Token": subject_token},
+    )
+    assert blocked_projects["isError"] is True
+    invalid_token = await _rpc(
+        client,
+        api_key,
+        request_id=7,
+        method="tools/list",
+        params={},
+        extra_headers={"X-Subject-Token": "invalid"},
+    )
+    assert invalid_token.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_api_key_mcp_enforces_expiry_revocation_inactive_users_and_rate_limits(
+    mcp_env: tuple[httpx.AsyncClient, Settings, object],
+) -> None:
+    client, settings, application = mcp_env
+    key_id, api_key, _namespace_id, agent_id, _csrf = await _configure_api_key(
+        client, settings, email="mcp-key-lifecycle@example.test"
+    )
+    async with application.state.session_factory() as db:
+        key = await db.get(ApiKey, uuid.UUID(key_id))
+        assert key is not None
+        key.revoked_at = datetime.now(UTC)
+        await db.commit()
+    assert (
+        await _rpc(client, api_key, request_id=1, method="tools/list", params={})
+    ).status_code == 401
+
+    async with application.state.session_factory() as db:
+        key = await db.get(ApiKey, uuid.UUID(key_id))
+        assert key is not None
+        key.revoked_at = None
+        key.expires_at = datetime.now(UTC)
+        await db.commit()
+    assert (
+        await _rpc(client, api_key, request_id=2, method="tools/list", params={})
+    ).status_code == 401
+
+    async with application.state.session_factory() as db:
+        key = await db.get(ApiKey, uuid.UUID(key_id))
+        agent = await db.get(Agent, uuid.UUID(agent_id))
+        assert key is not None and agent is not None
+        key.expires_at = None
+        agent.is_active = False
+        await db.commit()
+    assert (
+        await _rpc(client, api_key, request_id=3, method="tools/list", params={})
+    ).status_code == 401
+
+    async with application.state.session_factory() as db:
+        agent = await db.get(Agent, uuid.UUID(agent_id))
+        assert agent is not None
+        agent.is_active = True
+        key = await db.get(ApiKey, uuid.UUID(key_id))
+        assert key is not None
+        app_record = await db.get(Application, key.application_id)
+        assert app_record is not None
+        owner = await db.get(User, app_record.user_id)
+        assert owner is not None
+        owner.is_active = False
+        await db.commit()
+    assert (
+        await _rpc(client, api_key, request_id=4, method="tools/list", params={})
+    ).status_code == 401
+
+    async with application.state.session_factory() as db:
+        key = await db.get(ApiKey, uuid.UUID(key_id))
+        assert key is not None
+        app_record = await db.get(Application, key.application_id)
+        assert app_record is not None
+        owner = await db.get(User, app_record.user_id)
+        assert owner is not None
+        owner.is_active = True
+        await db.commit()
+    token = await _issue_subject_token(client, api_key, [_namespace_id], subject_id="rate-subject")
+    settings.AGENT_RATE_LIMIT_ENABLED = True
+    settings.AGENT_RATE_LIMIT_REQUESTS_PER_MINUTE = 1
+    headers = {"X-Subject-Token": token}
+    assert (
+        await _rpc(
+            client, api_key, request_id=5, method="tools/list", params={}, extra_headers=headers
+        )
+    ).status_code == 200
+    limited = await _rpc(
+        client, api_key, request_id=6, method="tools/list", params={}, extra_headers=headers
+    )
+    assert limited.status_code == 429
 
 
 def test_subject_mapping_is_issuer_and_tenant_qualified() -> None:

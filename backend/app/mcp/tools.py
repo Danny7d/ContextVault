@@ -86,7 +86,7 @@ def build_mcp_server() -> MCPServer:
 
 @dataclass(frozen=True)
 class McpToolRuntime:
-    integration: McpIntegration
+    integration: McpIntegration | None
     agent: Agent
     namespace_ids: frozenset[uuid.UUID]
     subject_scope: SubjectScope
@@ -112,6 +112,87 @@ async def _resolve_runtime(
     operation: Literal["read", "write", "delete"],
     namespace_id: uuid.UUID | None = None,
 ) -> McpToolRuntime:
+    if principal.integration_id is None:
+        row = (
+            await db.execute(
+                select(Agent, ApiKey, Application, User)
+                .select_from(Agent)
+                .join(ApiKey, ApiKey.id == principal.api_key_id)
+                .join(Application, Application.id == principal.application_id)
+                .join(User, User.id == Application.user_id)
+                .where(
+                    Agent.id == principal.agent_id,
+                    Agent.application_id == principal.application_id,
+                    ApiKey.agent_id == Agent.id,
+                    ApiKey.application_id == Agent.application_id,
+                )
+                .with_for_update(of=(Agent, ApiKey, Application, User))
+            )
+        ).first()
+        if row is None:
+            raise ToolError("API key is no longer authorized")
+        agent, api_key, _application, owner = row
+        now = datetime.now(UTC)
+        if (
+            not agent.is_active
+            or not owner.is_active
+            or api_key.revoked_at is not None
+            or (api_key.expires_at is not None and api_key.expires_at <= now)
+            or api_key.mcp_mode != principal.api_key_mode
+        ):
+            raise ToolError("API key is no longer authorized")
+        subject_scope = principal.subject_scope
+        if subject_scope is not None and operation not in subject_scope.operations:
+            raise ToolError("Subject token does not authorize this operation")
+
+        permission_column = {
+            "read": AgentNamespacePermission.can_read,
+            "write": AgentNamespacePermission.can_write,
+            "delete": AgentNamespacePermission.can_delete,
+        }[operation]
+        permission_rows = (
+            await db.execute(
+                select(AgentNamespacePermission.namespace_id).where(
+                    AgentNamespacePermission.agent_id == agent.id,
+                    AgentNamespacePermission.application_id == agent.application_id,
+                )
+            )
+        ).all()
+        all_permitted_namespace_ids = {row[0] for row in permission_rows}
+        if namespace_id is not None and namespace_id not in all_permitted_namespace_ids:
+            raise ToolError("Namespace is not authorized")
+        candidates = all_permitted_namespace_ids if namespace_id is None else {namespace_id}
+        authorized_namespace_ids = (
+            set(
+                await db.scalars(
+                    select(AgentNamespacePermission.namespace_id).where(
+                        AgentNamespacePermission.agent_id == agent.id,
+                        AgentNamespacePermission.application_id == agent.application_id,
+                        AgentNamespacePermission.namespace_id.in_(candidates),
+                        permission_column.is_(True),
+                    )
+                )
+            )
+            if candidates
+            else set()
+        )
+        if subject_scope is not None:
+            authorized_namespace_ids.intersection_update(subject_scope.namespace_ids)
+        runtime_scope = SubjectScope(
+            subject_id=principal.subject_id,
+            namespace_ids=frozenset(authorized_namespace_ids),
+            operations=frozenset({operation}),
+            include_shared=False,
+            token_id=(subject_scope.token_id if subject_scope else f"mcp:developer:{api_key.id}"),
+            expires_at=(subject_scope.expires_at if subject_scope else now + timedelta(days=36500)),
+        )
+        return McpToolRuntime(
+            integration=None,
+            agent=agent,
+            namespace_ids=frozenset(authorized_namespace_ids),
+            subject_scope=runtime_scope,
+        )
+
     row = (
         await db.execute(
             select(McpIntegration, Agent, ApiKey, Application, User)
@@ -193,6 +274,11 @@ async def _resolve_runtime(
     )
 
 
+def _ensure_project_tools_allowed(principal: McpPrincipal) -> None:
+    if principal.api_key_mode == "customer" or principal.subject_scope is not None:
+        raise ToolError("Project tools are not available with customer-scoped access")
+
+
 async def _configured_project_namespace_ids(
     db: AsyncSession,
     principal: McpPrincipal,
@@ -221,7 +307,19 @@ async def _ensure_project_integration_scope(
     )
     if project is None:
         raise ProjectNotFoundError("Project not found")
-    if project.namespace_id not in await _configured_project_namespace_ids(db, principal):
+    if principal.integration_id is None:
+        has_agent_namespace = await db.scalar(
+            select(AgentNamespacePermission.namespace_id).where(
+                AgentNamespacePermission.agent_id == principal.agent_id,
+                AgentNamespacePermission.application_id == principal.application_id,
+                AgentNamespacePermission.namespace_id == project.namespace_id,
+            )
+        )
+        if has_agent_namespace is not None:
+            return
+    elif project.namespace_id in await _configured_project_namespace_ids(db, principal):
+        return
+    else:
         raise ProjectNotFoundError("Project not found")
 
 
@@ -464,6 +562,7 @@ async def list_projects(limit: int = 20, offset: int = 0) -> dict[str, Any]:
     if not 1 <= limit <= MAX_MCP_PROJECT_PAGE_SIZE or offset < 0:
         raise ToolError("limit must be 1-100 and offset must be non-negative")
     principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
     try:
         async with session_factory() as db:
             runtime = await _resolve_runtime(db, principal, operation="read")
@@ -497,6 +596,7 @@ async def get_project_context(
     if not 1 <= events_limit <= MAX_MCP_CONTEXT_EVENTS:
         raise ToolError(f"events_limit must be between 1 and {MAX_MCP_CONTEXT_EVENTS}")
     principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
     try:
         async with session_factory() as db:
             runtime = await _resolve_runtime(db, principal, operation="read")
@@ -525,6 +625,7 @@ async def update_project_state(
 ) -> dict[str, Any]:
     """Replace structured project state; expected_version prevents lost updates."""
     principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
     try:
         state_payload = ProjectStatePayload.model_validate(state)
         payload = ProjectStateUpdateRequest(
@@ -570,6 +671,7 @@ async def append_project_event(
 ) -> dict[str, Any]:
     """Append an agent-authored project event; system event types are not accepted."""
     principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
     try:
         event_payload = ProjectEventCreateRequest(
             event_type=event_type,

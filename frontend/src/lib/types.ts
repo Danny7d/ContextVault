@@ -138,6 +138,7 @@ export interface ApiKey {
   last_used_at: string | null;
   expires_at: string | null;
   revoked_at: string | null;
+  mcp_mode: "customer" | "developer";
   created_at: string;
 }
 
