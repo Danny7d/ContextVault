@@ -16,6 +16,7 @@ import type {
   CreateApiKeyInput,
   CreateApplicationInput,
   CreateNamespaceInput,
+  CreateProjectInput,
   DashboardSummary,
   LoginInput,
   LogoutResponse,
@@ -23,6 +24,8 @@ import type {
   Namespace,
   NamespaceListResponse,
   PermissionUpsertInput,
+  Project,
+  ProjectListResponse,
   RegisterInput,
   UpdateAgentInput,
   UpdateApiKeyMcpModeInput,
@@ -323,6 +326,27 @@ export async function createAgent(
   input: CreateAgentInput,
 ): Promise<Agent> {
   return request<Agent>(`/v1/apps/${encodeURIComponent(applicationId)}/agents`, {
+    method: "POST",
+    body: input,
+    requiresCsrf: true,
+  });
+}
+
+export async function listAppProjects(
+  applicationId: string,
+  signal?: AbortSignal,
+): Promise<ProjectListResponse> {
+  return request<ProjectListResponse>(
+    `/v1/apps/${encodeURIComponent(applicationId)}/projects`,
+    { method: "GET", requiresCsrf: false, signal },
+  );
+}
+
+export async function createAppProject(
+  applicationId: string,
+  input: CreateProjectInput,
+): Promise<Project> {
+  return request<Project>(`/v1/apps/${encodeURIComponent(applicationId)}/projects`, {
     method: "POST",
     body: input,
     requiresCsrf: true,

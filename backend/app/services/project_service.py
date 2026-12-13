@@ -141,6 +141,73 @@ async def _resolve_namespace_slug(db: AsyncSession, *, application_id: uuid.UUID
     return f"{slug[:111]}-{suffix}"
 
 
+async def _create_project_records(
+    db: AsyncSession,
+    *,
+    application_id: uuid.UUID,
+    payload: ProjectCreateRequest,
+    agent_id: uuid.UUID | None,
+) -> tuple[Project, ProjectState, Namespace]:
+    """Insert project, dedicated namespace, initial state, and creation event atomically.
+
+    When `agent_id` is provided, that agent also receives read/write permission on the
+    new namespace (used for agent-initiated creation). Owner-initiated creation passes
+    `None`; access is then granted later through normal namespace permissions.
+    """
+    namespace = Namespace(
+        application_id=application_id,
+        name=payload.name,
+        slug=await _resolve_namespace_slug(db, application_id=application_id, name=payload.name),
+        description=payload.description,
+    )
+    try:
+        db.add(namespace)
+        await db.flush()
+
+        project = Project(
+            application_id=application_id,
+            namespace_id=namespace.id,
+            name=payload.name,
+            description=payload.description,
+            status=payload.status,
+        )
+        db.add(project)
+        await db.flush()
+
+        if agent_id is not None:
+            db.add(
+                AgentNamespacePermission(
+                    application_id=application_id,
+                    agent_id=agent_id,
+                    namespace_id=namespace.id,
+                    can_read=True,
+                    can_write=True,
+                    can_delete=False,
+                )
+            )
+        state = ProjectState(project_id=project.id)
+        db.add(state)
+        db.add(
+            ProjectEvent(
+                project_id=project.id,
+                application_id=application_id,
+                event_type="project_created",
+                actor_agent_id=agent_id,
+                payload={"name": project.name, "status": project.status},
+            )
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ProjectConflictError(
+            "A project with this name already exists in this application"
+        ) from exc
+
+    await db.refresh(project)
+    await db.refresh(state)
+    return project, state, namespace
+
+
 async def create_project_for_agent(
     db: AsyncSession,
     *,
@@ -155,58 +222,12 @@ async def create_project_for_agent(
     if not agent.is_active:
         raise ProjectPermissionDeniedError("Agent is inactive")
 
-    namespace = Namespace(
+    project, state, namespace = await _create_project_records(
+        db,
         application_id=agent.application_id,
-        name=payload.name,
-        slug=await _resolve_namespace_slug(
-            db, application_id=agent.application_id, name=payload.name
-        ),
-        description=payload.description,
+        payload=payload,
+        agent_id=agent.id,
     )
-    try:
-        db.add(namespace)
-        await db.flush()
-
-        project = Project(
-            application_id=agent.application_id,
-            namespace_id=namespace.id,
-            name=payload.name,
-            description=payload.description,
-            status=payload.status,
-        )
-        db.add(project)
-        await db.flush()
-
-        db.add(
-            AgentNamespacePermission(
-                application_id=agent.application_id,
-                agent_id=agent.id,
-                namespace_id=namespace.id,
-                can_read=True,
-                can_write=True,
-                can_delete=False,
-            )
-        )
-        state = ProjectState(project_id=project.id)
-        db.add(state)
-        db.add(
-            ProjectEvent(
-                project_id=project.id,
-                application_id=agent.application_id,
-                event_type="project_created",
-                actor_agent_id=agent.id,
-                payload={"name": project.name, "status": project.status},
-            )
-        )
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise ProjectConflictError(
-            "A project with this name already exists in this application"
-        ) from exc
-
-    await db.refresh(project)
-    await db.refresh(state)
     logger.info(
         "Created project_id=%s namespace_id=%s agent_id=%s",
         project.id,
@@ -214,6 +235,61 @@ async def create_project_for_agent(
         agent.id,
     )
     return serialize_project(project, state_version=state.version)
+
+
+async def create_project_for_owner(
+    db: AsyncSession,
+    *,
+    application_id: uuid.UUID,
+    payload: ProjectCreateRequest,
+) -> ProjectResponse:
+    """Create a project on behalf of the application owner (control plane).
+
+    No agent permission is granted automatically; owners assign agent access through
+    the existing namespace permission endpoints.
+    """
+    project, state, namespace = await _create_project_records(
+        db,
+        application_id=application_id,
+        payload=payload,
+        agent_id=None,
+    )
+    logger.info(
+        "Created project_id=%s namespace_id=%s via owner application_id=%s",
+        project.id,
+        namespace.id,
+        application_id,
+    )
+    return serialize_project(project, state_version=state.version)
+
+
+async def list_projects_for_application(
+    db: AsyncSession,
+    *,
+    application_id: uuid.UUID,
+    limit: int,
+    offset: int,
+) -> tuple[list[ProjectResponse], int]:
+    """List all projects in an application for the owning human user."""
+    total = int(
+        (
+            await db.scalar(
+                select(func.count(Project.id)).where(Project.application_id == application_id)
+            )
+        )
+        or 0
+    )
+    rows = (
+        await db.execute(
+            select(Project, ProjectState.version)
+            .join(ProjectState, ProjectState.project_id == Project.id)
+            .where(Project.application_id == application_id)
+            .order_by(Project.created_at.desc(), Project.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    return [serialize_project(p, state_version=v) for p, v in rows], total
 
 
 async def list_projects_for_agent(

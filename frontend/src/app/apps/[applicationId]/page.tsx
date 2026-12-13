@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Bot,
+  FolderKanban,
   KeyRound,
   Layers,
   Settings2,
@@ -17,18 +18,20 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   ApiClientError,
   createAgent,
+  createAppProject,
   createNamespace,
   deleteAgent,
   deleteApplication,
   deleteNamespace,
   getApplication,
   listAgents,
+  listAppProjects,
   listNamespaces,
   updateAgent,
   updateApplication,
   updateNamespace,
 } from "@/lib/api-client";
-import type { Agent, Application, Namespace } from "@/lib/types";
+import type { Agent, Application, Namespace, Project } from "@/lib/types";
 
 export default function ApplicationDetailPage() {
   return (
@@ -59,6 +62,7 @@ function ApplicationDetailContent() {
   const [application, setApplication] = useState<Application | null>(null);
   const [namespaces, setNamespaces] = useState<Namespace[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -88,19 +92,26 @@ function ApplicationDetailContent() {
   const [agentIsActive, setAgentIsActive] = useState(true);
   const [isCreatingAgent, setIsCreatingAgent] = useState(false);
 
+  // Create project form
+  const [projectName, setProjectName] = useState("");
+  const [projectDescription, setProjectDescription] = useState("");
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+
   useEffect(() => {
     const controller = new AbortController();
     Promise.all([
       getApplication(applicationId, controller.signal),
       listNamespaces(applicationId, controller.signal),
       listAgents(applicationId, controller.signal),
+      listAppProjects(applicationId, controller.signal),
     ])
-      .then(([appData, nsData, agentData]) => {
+      .then(([appData, nsData, agentData, projectData]) => {
         setApplication(appData);
         setAppName(appData.name);
         setAppSlug(appData.slug);
         setNamespaces(nsData.items);
         setAgents(agentData.items);
+        setProjects(projectData.items);
         setError(null);
       })
       .catch((err) => {
@@ -239,6 +250,29 @@ function ApplicationDetailContent() {
       setError(err instanceof ApiClientError ? err.detail : "Unable to create agent.");
     } finally {
       setIsCreatingAgent(false);
+    }
+  }
+
+  async function handleCreateProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setStatusMessage(null);
+    setIsCreatingProject(true);
+    try {
+      const created = await createAppProject(applicationId, {
+        name: projectName,
+        description: projectDescription.trim() ? projectDescription.trim() : null,
+      });
+      setProjects((prev) => [created, ...prev]);
+      setProjectName("");
+      setProjectDescription("");
+      setStatusMessage(
+        `Project "${created.name}" created. Grant agents access via its "project-…" namespace.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.detail : "Unable to create project.");
+    } finally {
+      setIsCreatingProject(false);
     }
   }
 
@@ -560,6 +594,100 @@ function ApplicationDetailContent() {
                     </div>
                   </div>
                 )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Projects Section */}
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
+            <FolderKanban className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 id="projects-heading" className="text-lg font-semibold">
+              Projects ({projects.length})
+            </h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Shared workspaces with structured state and event history. Each project gets its
+              own namespace — grant agents access to it like any other namespace.
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleCreateProject}
+          aria-labelledby="projects-heading"
+          className="grid gap-4 rounded-lg border border-zinc-200 p-4 sm:grid-cols-3 dark:border-zinc-800"
+        >
+          <div>
+            <label htmlFor="project-name" className="block text-sm font-medium">
+              Project name <span aria-hidden="true">*</span>
+            </label>
+            <input
+              id="project-name"
+              name="name"
+              type="text"
+              required
+              value={projectName}
+              onChange={(event) => setProjectName(event.target.value)}
+              placeholder="Checkout Refactor"
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
+            />
+          </div>
+          <div>
+            <label htmlFor="project-desc" className="block text-sm font-medium">
+              Description
+            </label>
+            <input
+              id="project-desc"
+              name="description"
+              type="text"
+              value={projectDescription}
+              onChange={(event) => setProjectDescription(event.target.value)}
+              placeholder="Optional description"
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="submit"
+              disabled={isCreatingProject}
+              className="w-full rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+            >
+              {isCreatingProject ? "Creating..." : "Create project"}
+            </button>
+          </div>
+        </form>
+
+        {projects.length === 0 ? (
+          <p className="text-sm text-zinc-500">No projects yet.</p>
+        ) : (
+          <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            {projects.map((project) => (
+              <li
+                key={project.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-4"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="font-medium text-zinc-950 dark:text-zinc-50">
+                      {project.name}
+                    </p>
+                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                      {project.status}
+                    </span>
+                  </div>
+                  {project.description && (
+                    <p className="mt-0.5 text-xs text-zinc-500">{project.description}</p>
+                  )}
+                  <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                    id: {project.id} · namespace: {project.namespace_id} · state v
+                    {project.state_version}
+                  </p>
+                </div>
               </li>
             ))}
           </ul>

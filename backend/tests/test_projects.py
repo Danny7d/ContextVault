@@ -656,3 +656,88 @@ async def test_event_application_id_must_match_project(
     with pytest.raises(IntegrityError):
         await db.flush()
     await db.rollback()
+
+
+async def test_owner_project_endpoints_list_create_and_permission_flow(
+    env: tuple[httpx.AsyncClient, AsyncSession, Settings],
+) -> None:
+    """Owner control-plane project endpoints: list, create, and agent access grants."""
+    client, db, settings = env
+    tenant = await _setup_agent(client, settings, email="owner-projects@example.com")
+    app_id = tenant["app"]["id"]
+    csrf_headers = {settings.CSRF_HEADER_NAME: tenant["csrf"]}
+
+    empty = await client.get(f"/v1/apps/{app_id}/projects")
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["total"] == 0
+
+    created = await client.post(
+        f"/v1/apps/{app_id}/projects",
+        headers=csrf_headers,
+        json={
+            "name": "Owner Created Project",
+            "description": "created from the control plane",
+        },
+    )
+    assert created.status_code == 201, created.text
+    project = created.json()
+    assert project["name"] == "Owner Created Project"
+    namespace_id = project["namespace_id"]
+
+    listed = await client.get(f"/v1/apps/{app_id}/projects")
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["id"] == project["id"]
+
+    # Owner creation grants no agent access automatically.
+    agent_view = await client.get("/v1/projects", headers=_machine(tenant["api_key"]))
+    assert agent_view.status_code == 200, agent_view.text
+    assert agent_view.json()["total"] == 0
+
+    # Granting the project's namespace makes it visible to the agent.
+    grant = await _grant(
+        client,
+        settings,
+        tenant,
+        namespace_id,
+        {"can_read": True, "can_write": True, "can_delete": False},
+    )
+    assert grant.status_code == 200, grant.text
+    agent_view = await client.get("/v1/projects", headers=_machine(tenant["api_key"]))
+    assert agent_view.json()["total"] == 1
+    assert agent_view.json()["items"][0]["id"] == project["id"]
+
+    # Duplicate project names in the same application conflict.
+    duplicate = await client.post(
+        f"/v1/apps/{app_id}/projects",
+        headers=csrf_headers,
+        json={"name": "Owner Created Project"},
+    )
+    assert duplicate.status_code == 409, duplicate.text
+
+
+async def test_owner_project_endpoints_require_ownership_and_csrf(
+    env: tuple[httpx.AsyncClient, AsyncSession, Settings],
+) -> None:
+    client, db, settings = env
+    owner = await _setup_agent(client, settings, email="owner-a@example.com")
+    other = await _setup_agent(client, settings, email="owner-b@example.com")
+    app_id = owner["app"]["id"]
+
+    # A different owner cannot see or create projects in this application.
+    other_headers = {settings.CSRF_HEADER_NAME: other["csrf"]}
+    foreign_list = await client.get(f"/v1/apps/{app_id}/projects")
+    assert foreign_list.status_code == 404, foreign_list.text
+    foreign_create = await client.post(
+        f"/v1/apps/{app_id}/projects",
+        headers=other_headers,
+        json={"name": "Not Allowed"},
+    )
+    assert foreign_create.status_code == 404, foreign_create.text
+
+    # Mutations require the CSRF header.
+    no_csrf = await client.post(
+        f"/v1/apps/{app_id}/projects",
+        json={"name": "No CSRF"},
+    )
+    assert no_csrf.status_code in (401, 403), no_csrf.text

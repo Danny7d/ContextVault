@@ -160,6 +160,34 @@ export interface UpdateApiKeyMcpModeInput {
   mcp_mode: "customer" | "developer";
 }
 
+export type ProjectStatus = "active" | "on_hold" | "completed" | "archived";
+
+export interface Project {
+  id: string;
+  application_id: string;
+  namespace_id: string;
+  name: string;
+  description: string | null;
+  status: ProjectStatus;
+  state_version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectListResponse {
+  items: Project[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface CreateProjectInput {
+  name: string;
+  description?: string | null;
+  status?: ProjectStatus;
+}
+
 export interface DashboardActivityItem {
   id: string;
   created_at: string;

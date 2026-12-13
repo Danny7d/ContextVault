@@ -364,6 +364,7 @@ async def test_streamable_http_protocol_tools_and_authenticated_call(
         "get_memory",
         "update_memory",
         "delete_memory",
+        "create_project",
         "list_projects",
         "get_project_context",
         "update_project_state",
@@ -956,6 +957,7 @@ async def test_api_key_customer_mode_requires_bound_token_and_isolates_memories(
     assert hidden_shared["isError"] is True
 
     project_calls = [
+        ("create_project", {"name": "Blocked Project"}),
         ("list_projects", {}),
         ("get_project_context", {"project_id": str(uuid.uuid4())}),
         (
@@ -1156,6 +1158,91 @@ async def test_api_key_developer_mode_private_subject_projects_and_owner_control
         extra_headers={"X-Subject-Token": "invalid"},
     )
     assert invalid_token.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_mcp_create_project_developer_mode_and_restrictions(
+    mcp_env: tuple[httpx.AsyncClient, Settings, object],
+) -> None:
+    client, settings, application = mcp_env
+    key_id, api_key, _namespace_id, _agent_id, csrf = await _configure_api_key(
+        client, settings, email="mcp-create-project@example.test"
+    )
+    mode = await client.patch(
+        f"/v1/keys/{key_id}/mcp-mode",
+        headers={settings.CSRF_HEADER_NAME: csrf},
+        json={"mcp_mode": "developer"},
+    )
+    assert mode.status_code == 200, mode.text
+
+    created = await _call_tool(
+        client,
+        api_key,
+        request_id=1,
+        name="create_project",
+        arguments={
+            "name": "MCP Created Project",
+            "description": "created via MCP tool",
+        },
+    )
+    assert created["isError"] is False
+    project = created["structuredContent"]
+    assert project["name"] == "MCP Created Project"
+    assert project["status"] == "active"
+    project_id = project["id"]
+
+    # The creating agent can immediately read the project context.
+    context = await _call_tool(
+        client,
+        api_key,
+        request_id=2,
+        name="get_project_context",
+        arguments={"project_id": project_id},
+    )
+    assert context["isError"] is False
+    assert context["structuredContent"]["project"]["id"] == project_id
+
+    # Duplicate names in the same application are rejected.
+    duplicate = await _call_tool(
+        client,
+        api_key,
+        request_id=3,
+        name="create_project",
+        arguments={"name": "MCP Created Project"},
+    )
+    assert duplicate["isError"] is True
+
+    # Customer-scoped requests cannot create projects.
+    subject_token = await _issue_subject_token(
+        client,
+        api_key,
+        [_namespace_id],
+        subject_id="create-project-customer",
+        operations=["read"],
+    )
+    blocked = await _call_tool(
+        client,
+        api_key,
+        request_id=4,
+        name="create_project",
+        arguments={"name": "Should Not Exist"},
+        extra_headers={"X-Subject-Token": subject_token},
+    )
+    assert blocked["isError"] is True
+
+    # OAuth integrations cannot create projects (fixed namespace allowlist).
+    await _configure_integration(client, settings, email="mcp-create-integration@example.test")
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    _install_test_jwks(application, private_key)
+    jwt_token = _signed_token(private_key)
+    integration_result = await _call_tool(
+        client,
+        jwt_token,
+        request_id=5,
+        name="create_project",
+        arguments={"name": "Integration Project"},
+    )
+    assert integration_result["isError"] is True
 
 
 @pytest.mark.asyncio

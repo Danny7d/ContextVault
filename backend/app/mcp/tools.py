@@ -15,6 +15,7 @@ from app.models.project import Project
 from app.models.user import Application, User
 from app.schemas.memory import MemoryCreateRequest, MemorySearchRequest, MemoryUpdateRequest
 from app.schemas.project import (
+    ProjectCreateRequest,
     ProjectEventCreateRequest,
     ProjectStatePayload,
     ProjectStateUpdateRequest,
@@ -32,10 +33,12 @@ from app.services.memory_service import (
     update_memory_for_agent,
 )
 from app.services.project_service import (
+    ProjectConflictError,
     ProjectNotFoundError,
     ProjectPermissionDeniedError,
     ProjectStateConflictError,
     append_event_for_agent,
+    create_project_for_agent,
     get_project_context_for_agent,
     list_projects_for_agent,
     update_state_for_agent,
@@ -75,6 +78,7 @@ def build_mcp_server() -> MCPServer:
         get_memory,
         update_memory,
         delete_memory,
+        create_project,
         list_projects,
         get_project_context,
         update_project_state,
@@ -554,6 +558,46 @@ async def delete_memory(memory_id: uuid.UUID) -> dict[str, bool]:
     except Exception as exc:
         logger.warning("MCP delete_memory failed: %s", type(exc).__name__)
         raise _expected_memory_tool_error(exc) from exc
+
+
+@mcp.tool()
+async def create_project(
+    name: str,
+    description: str | None = None,
+    status: Literal["active", "on_hold", "completed", "archived"] = "active",
+) -> dict[str, Any]:
+    """Create a project with its dedicated namespace, initial state, and event.
+
+    Available to developer-mode API keys only; the creating agent automatically
+    receives read/write permission on the project's namespace. OAuth integrations
+    cannot create projects because their namespace allowlist is fixed at setup.
+    """
+    principal, _settings, session_factory, _application = _request_dependencies()
+    _ensure_project_tools_allowed(principal)
+    if principal.integration_id is not None:
+        raise ToolError("Project creation is not available to OAuth integrations")
+    try:
+        payload = ProjectCreateRequest(
+            name=name,
+            description=description,
+            status=status,
+        )
+    except Exception as exc:
+        raise ToolError(f"Invalid project payload: {exc}") from exc
+    try:
+        async with session_factory() as db:
+            runtime = await _resolve_runtime(db, principal, operation="write")
+            project = await create_project_for_agent(db, agent=runtime.agent, payload=payload)
+            return project.model_dump(mode="json")
+    except ProjectConflictError as exc:
+        raise ToolError(str(exc)) from exc
+    except ProjectPermissionDeniedError as exc:
+        raise ToolError("Project operation is not authorized") from exc
+    except ToolError:
+        raise
+    except Exception as exc:
+        logger.warning("MCP create_project failed: %s", type(exc).__name__)
+        raise ToolError("Project creation failed") from exc
 
 
 @mcp.tool()

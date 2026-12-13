@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from app.api.dependencies import CurrentAgent, DbSession
+from app.api.dependencies import CsrfAuth, CurrentAgent, CurrentAuth, DbSession
 from app.schemas.project import (
     PROJECT_EVENT_TYPES,
     ProjectContextResponse,
@@ -17,6 +17,7 @@ from app.schemas.project import (
     ProjectStateUpdateRequest,
     ProjectUpdateRequest,
 )
+from app.services.application_service import ApplicationNotFoundError, get_owned_application
 from app.services.project_service import (
     ProjectConflictError,
     ProjectNotFoundError,
@@ -24,16 +25,22 @@ from app.services.project_service import (
     ProjectStateConflictError,
     append_event_for_agent,
     create_project_for_agent,
+    create_project_for_owner,
     get_project_context_for_agent,
     get_project_for_agent,
     get_state_for_agent,
     list_events_for_agent,
     list_projects_for_agent,
+    list_projects_for_application,
     update_project_for_agent,
     update_state_for_agent,
 )
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+app_projects_router = APIRouter(
+    prefix="/apps/{application_id}/projects",
+    tags=["projects"],
+)
 
 
 def _raise_project_http_error(exc: Exception) -> None:
@@ -222,6 +229,72 @@ async def append_project_event(
         )
     except (ProjectNotFoundError, ProjectPermissionDeniedError) as exc:
         _raise_project_http_error(exc)
+
+
+@app_projects_router.get(
+    "",
+    response_model=ProjectListResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def list_app_projects(
+    application_id: uuid.UUID,
+    auth: CurrentAuth,
+    db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ProjectListResponse:
+    """List all projects in an application owned by the authenticated user."""
+    try:
+        await get_owned_application(db, owner_id=auth.user.id, application_id=application_id)
+    except ApplicationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application not found",
+        ) from exc
+
+    items, total = await list_projects_for_application(
+        db, application_id=application_id, limit=limit, offset=offset
+    )
+    return ProjectListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=(offset + len(items)) < total,
+    )
+
+
+@app_projects_router.post(
+    "",
+    response_model=ProjectResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_app_project(
+    application_id: uuid.UUID,
+    payload: ProjectCreateRequest,
+    auth: CsrfAuth,
+    db: DbSession,
+) -> ProjectResponse:
+    """Create a project (with its dedicated namespace) inside an owned application.
+
+    No agent is granted access automatically; assign namespace permissions to agents
+    afterwards through the existing agent permission endpoints.
+    """
+    try:
+        await get_owned_application(db, owner_id=auth.user.id, application_id=application_id)
+    except ApplicationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application not found",
+        ) from exc
+
+    try:
+        return await create_project_for_owner(db, application_id=application_id, payload=payload)
+    except ProjectConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
