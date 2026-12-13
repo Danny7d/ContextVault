@@ -58,3 +58,7 @@ pnpm-debug.log*
 *~
 .DS_Store
 Thumbs.db
+
+# Devin CLI local MCP config (contains secrets)
+.devin/mcp_config.local.json
+.devin/config.local.json

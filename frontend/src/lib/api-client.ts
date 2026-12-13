@@ -25,6 +25,7 @@ import type {
   PermissionUpsertInput,
   RegisterInput,
   UpdateAgentInput,
+  UpdateApiKeyMcpModeInput,
   UpdateApplicationInput,
   UpdateNamespaceInput,
   UsageLogListResponse,
@@ -429,6 +430,17 @@ export async function getApiKey(keyId: string, signal?: AbortSignal): Promise<Ap
 export async function revokeApiKey(keyId: string): Promise<ApiKey> {
   return request<ApiKey>(`/v1/keys/${encodeURIComponent(keyId)}`, {
     method: "DELETE",
+    requiresCsrf: true,
+  });
+}
+
+export async function updateApiKeyMcpMode(
+  keyId: string,
+  input: UpdateApiKeyMcpModeInput,
+): Promise<ApiKey> {
+  return request<ApiKey>(`/v1/keys/${encodeURIComponent(keyId)}/mcp-mode`, {
+    method: "PATCH",
+    body: input,
     requiresCsrf: true,
   });
 }

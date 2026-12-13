@@ -25,6 +25,7 @@ import {
   listNamespaces,
   revokeApiKey,
   updateAgent,
+  updateApiKeyMcpMode,
   upsertAgentPermission,
 } from "@/lib/api-client";
 import type { Agent, AgentNamespacePermission, ApiKey, Namespace } from "@/lib/types";
@@ -54,7 +55,13 @@ export default function AgentDetailPage() {
 type PendingAction =
   | { kind: "delete-agent" }
   | { kind: "revoke-permission"; namespaceId: string; namespaceName: string }
-  | { kind: "revoke-key"; keyId: string; keyName: string };
+  | { kind: "revoke-key"; keyId: string; keyName: string }
+  | {
+      kind: "set-mcp-mode";
+      keyId: string;
+      keyName: string;
+      mcpMode: "customer" | "developer";
+    };
 
 function AgentDetailContent() {
   const params = useParams<{ applicationId: string; agentId: string }>();
@@ -269,6 +276,20 @@ function AgentDetailContent() {
     }
   }
 
+  async function handleSetMcpMode(keyId: string, mcpMode: "customer" | "developer") {
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateApiKeyMcpMode(keyId, { mcp_mode: mcpMode });
+      setApiKeys((prev) => prev.map((item) => (item.id === keyId ? updated : item)));
+      setStatusMessage(
+        `API key "${updated.name}" MCP mode set to ${updated.mcp_mode}.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.detail : "Unable to update MCP mode.");
+    }
+  }
+
   async function confirmPendingAction() {
     if (!pendingAction) {
       return;
@@ -279,6 +300,8 @@ function AgentDetailContent() {
         await handleDeleteAgent();
       } else if (pendingAction.kind === "revoke-permission") {
         await handleRevokePermission(pendingAction.namespaceId);
+      } else if (pendingAction.kind === "set-mcp-mode") {
+        await handleSetMcpMode(pendingAction.keyId, pendingAction.mcpMode);
       } else {
         await handleRevokeKey(pendingAction.keyId);
       }
@@ -318,6 +341,33 @@ function AgentDetailContent() {
   }
 
   const assignedNamespaceIds = new Set(permissions.map((perm) => perm.namespace_id));
+
+  const dialogTitle =
+    pendingAction?.kind === "delete-agent"
+      ? "Delete agent"
+      : pendingAction?.kind === "revoke-permission"
+        ? "Revoke namespace permission"
+        : pendingAction?.kind === "set-mcp-mode"
+          ? "Change MCP mode"
+          : "Revoke API key";
+
+  const dialogMessage =
+    pendingAction?.kind === "delete-agent"
+      ? `Permanently delete agent "${agent.name}" and revoke all of its API keys? This cannot be undone.`
+      : pendingAction?.kind === "revoke-permission"
+        ? `Revoke all namespace permissions for "${pendingAction.namespaceName}"? The agent will immediately lose access.`
+        : pendingAction?.kind === "set-mcp-mode"
+          ? pendingAction.mcpMode === "developer"
+            ? `Switch API key "${pendingAction.keyName}" to developer mode? Developer mode lets the key use the MCP server without a subject token and access project tools — treat it as a full-trust credential and never expose it to customer-facing apps.`
+            : `Switch API key "${pendingAction.keyName}" to customer mode? MCP requests with this key will require a valid X-Subject-Token on every call, and project tools will be blocked.`
+          : `Revoke API key "${pendingAction?.keyName}"? Any service using it will fail authentication immediately.`;
+
+  const dialogConfirmLabel =
+    pendingAction?.kind === "revoke-key"
+      ? "Revoke key"
+      : pendingAction?.kind === "set-mcp-mode"
+        ? `Use ${pendingAction.mcpMode} mode`
+        : "Confirm";
 
   return (
     <main className="mx-auto w-full max-w-5xl space-y-8 px-6 py-10">
@@ -575,7 +625,9 @@ function AgentDetailContent() {
             </h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
               Machine Bearer credentials hashed server-side with HMAC-SHA256. Raw keys are
-              displayed only once upon creation and never stored in the browser.
+              displayed only once upon creation and never stored in the browser. MCP mode
+              controls how the key authenticates to the <code>/mcp</code> endpoint: customer
+              requires a subject token per request; developer is for trusted server-side agents.
             </p>
           </div>
         </div>
@@ -694,21 +746,44 @@ function AgentDetailContent() {
                         : ""}
                     </p>
                   </div>
-                  {!isRevoked && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingAction({
-                          kind: "revoke-key",
-                          keyId: apiKey.id,
-                          keyName: apiKey.name,
-                        })
-                      }
-                      className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
-                    >
-                      Revoke key
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {!isRevoked && !isExpired && (
+                      <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+                        MCP mode
+                        <select
+                          value={apiKey.mcp_mode}
+                          disabled={isActionBusy}
+                          onChange={(event) =>
+                            setPendingAction({
+                              kind: "set-mcp-mode",
+                              keyId: apiKey.id,
+                              keyName: apiKey.name,
+                              mcpMode: event.target.value as "customer" | "developer",
+                            })
+                          }
+                          className="rounded-lg border border-zinc-300 bg-transparent px-2 py-1 text-xs dark:border-zinc-700"
+                        >
+                          <option value="customer">customer</option>
+                          <option value="developer">developer</option>
+                        </select>
+                      </label>
+                    )}
+                    {!isRevoked && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAction({
+                            kind: "revoke-key",
+                            keyId: apiKey.id,
+                            keyName: apiKey.name,
+                          })
+                        }
+                        className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                      >
+                        Revoke key
+                      </button>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -718,24 +793,16 @@ function AgentDetailContent() {
 
       <ConfirmDialog
         open={pendingAction !== null}
-        title={
-          pendingAction?.kind === "delete-agent"
-            ? "Delete agent"
-            : pendingAction?.kind === "revoke-permission"
-              ? "Revoke namespace permission"
-              : "Revoke API key"
+        title={dialogTitle}
+        message={dialogMessage}
+        confirmLabel={dialogConfirmLabel}
+        destructive={
+          pendingAction?.kind !== "revoke-permission" &&
+          !(
+            pendingAction?.kind === "set-mcp-mode" &&
+            pendingAction.mcpMode === "customer"
+          )
         }
-        message={
-          pendingAction?.kind === "delete-agent"
-            ? `Permanently delete agent "${agent.name}" and revoke all of its API keys? This cannot be undone.`
-            : pendingAction?.kind === "revoke-permission"
-              ? `Revoke all namespace permissions for "${pendingAction.namespaceName}"? The agent will immediately lose access.`
-              : `Revoke API key "${pendingAction?.keyName}"? Any service using it will fail authentication immediately.`
-        }
-        confirmLabel={
-          pendingAction?.kind === "revoke-key" ? "Revoke key" : "Confirm"
-        }
-        destructive={pendingAction?.kind !== "revoke-permission"}
         isBusy={isActionBusy}
         onConfirm={() => void confirmPendingAction()}
         onCancel={() => {

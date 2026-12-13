@@ -382,6 +382,45 @@ Keep `API_KEY_PEPPER` and all other ContextVault secrets server-side. Revoke key
 
 **Security responsibilities of the integrating application:** verify customer identity before minting subject tokens; use the minimum `namespace_ids` and `operations`; keep TTLs short; never log or expose subject tokens or API keys; treat developer-mode keys as full-trust credentials. Customer-mode requests must send the token on every Streamable HTTP exchange.
 
+#### Connecting an MCP client (quickstart)
+
+This checklist connects an agent (Devin, Claude, a custom client, etc.) to `/mcp` with a direct API key. All steps use the control plane; no OAuth provider is required.
+
+1. **Create an agent** in your application, or reuse an existing one.
+2. **Grant namespace permissions.** On the agent page, check Read/Write/Delete for each namespace the agent may access and click **Save permissions**. Permissions are intersected with the key's access on every call — unsaved checkbox changes do nothing, and a key with no permissions gets `Namespace is not authorized` on every tool call.
+3. **Issue an API key** on the same page. Copy the raw `cv_live_…` key immediately — it is shown once and never stored.
+4. **Choose the MCP mode** for that key:
+   - **Control plane UI:** each key row has an "MCP mode" selector (`customer`/`developer`) with a confirmation dialog.
+   - **API:** `PATCH /v1/keys/{key_id}/mcp-mode` with body `{"mcp_mode": "developer"}` using your owner session cookie and `X-CSRF-Token` header (the token is returned by `GET /v1/auth/me`; it must match the `cv_csrf` cookie).
+   - `customer` (default): every `/mcp` request must also carry `X-Subject-Token`. Use for customer-facing agents.
+   - `developer`: trusted server-side agents only — no subject token needed, project tools enabled, memories stored under a private per-agent subject.
+5. **Configure the client** with transport **Streamable HTTP**:
+
+   ```text
+   URL:             https://<your-backend-host>/mcp
+   Authorization:   Bearer cv_live_<id>_<secret>
+   X-Subject-Token: <only for customer-mode keys>
+   ```
+
+   The URL must exactly match the deployment's `MCP_PUBLIC_URL` (scheme, host, and `/mcp` path). Example for Devin CLI:
+
+   ```bash
+   devin mcp add -s local contextvault https://<your-backend-host>/mcp
+   # then add to .devin/mcp_config.local.json:
+   # "headers": { "Authorization": "Bearer cv_live_…" }
+   ```
+
+6. **Verify** with `tools/list` — expect `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, and (for OAuth integrations and developer keys) the project tools `list_projects`, `get_project_context`, `update_project_state`, `append_project_event`.
+
+**Troubleshooting:**
+
+| Symptom | Cause |
+| --- | --- |
+| `401 invalid_token` on `/mcp` | Missing/invalid API key, key revoked or expired, or a `customer`-mode key called without `X-Subject-Token`. Check the key's `mcp_mode`. |
+| `403` / tool errors about namespaces | Agent lacks Read/Write/Delete permission on the namespace, or permissions were changed but not saved. |
+| `404`/route disabled | `MCP_PUBLIC_URL` is unset on the backend, or the client URL doesn't match it exactly. |
+| REST works but `/mcp` fails | REST uses key-only auth; `/mcp` additionally enforces `mcp_mode` and subject-token rules. |
+
 #### Future Archival Handling (Deferred)
 The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
 

@@ -156,6 +156,10 @@ export interface CreateApiKeyInput {
   expires_at?: string | null;
 }
 
+export interface UpdateApiKeyMcpModeInput {
+  mcp_mode: "customer" | "developer";
+}
+
 export interface DashboardActivityItem {
   id: string;
   created_at: string;
