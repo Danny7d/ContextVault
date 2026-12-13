@@ -31,9 +31,7 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("application_id", "name"),
         UniqueConstraint("application_id", "slug", name="uq_projects_app_slug"),
-        UniqueConstraint(
-            "application_id", "external_ref", name="uq_projects_app_external_ref"
-        ),
+        UniqueConstraint("application_id", "external_ref", name="uq_projects_app_external_ref"),
         UniqueConstraint("namespace_id"),
         UniqueConstraint("id", "application_id"),
         ForeignKeyConstraint(

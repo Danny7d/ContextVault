@@ -62,9 +62,7 @@ async def env(
     application = create_app(settings)
     async with application.router.lifespan_context(application):
         transport = httpx.ASGITransport(app=application)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             yield client, settings, application
 
 
@@ -196,17 +194,13 @@ async def test_agent_namespaces_endpoint_and_session_briefing(
     assert body["memories"]["items"][0]["content"] == "deploys run on fridays only"
 
     # Without a project ref, memories come from all readable namespaces.
-    all_memories = await client.get(
-        "/v1/session/briefing", headers=_machine(api_key)
-    )
+    all_memories = await client.get("/v1/session/briefing", headers=_machine(api_key))
     assert all_memories.status_code == 200
     assert all_memories.json()["project"] is None
     assert all_memories.json()["memories"]["total"] >= 1
 
     # Unknown project refs return 404.
-    missing = await client.get(
-        "/v1/session/briefing?project_ref=nope", headers=_machine(api_key)
-    )
+    missing = await client.get("/v1/session/briefing?project_ref=nope", headers=_machine(api_key))
     assert missing.status_code == 404
 
 
@@ -268,9 +262,7 @@ async def test_mcp_get_or_create_project_and_session_briefing(
     assert content["memories"]["items"] == []
 
     # Briefing without a project still returns memories.
-    plain = await _call_tool(
-        client, api_key, request_id=4, name="session_briefing", arguments={}
-    )
+    plain = await _call_tool(client, api_key, request_id=4, name="session_briefing", arguments={})
     assert plain["isError"] is False
     assert plain["structuredContent"]["project"] is None
 
@@ -424,8 +416,6 @@ async def test_write_time_dedupe_returns_existing_memory(
 
     async with application.state.session_factory() as db:
         count = await db.scalar(
-            select(func.count(Memory.id)).where(
-                Memory.namespace_id == uuid.UUID(namespace_id)
-            )
+            select(func.count(Memory.id)).where(Memory.namespace_id == uuid.UUID(namespace_id))
         )
     assert count == 1

@@ -16,6 +16,9 @@ It is a multi-tenant platform with a human control plane (dashboard) and a machi
 - **Idempotent writes** — Safe retries via `Idempotency-Key` without duplicate memories or double embedding costs.
 - **Control plane** — Register, log in, manage apps, namespaces, agents, permissions, and keys from a Next.js dashboard (HttpOnly sessions + CSRF, no tokens in localStorage).
 - **Pluggable embeddings** — OpenAI or Google Gemini (1536-dim for MVP), with model/version isolation so vector spaces never mix.
+- **Project continuity** — Projects with structured state, append-only event history, and stable `slug`/`external_ref` identifiers so any agent resolves the same project (e.g. by git remote URL) via get-or-create.
+- **Agent session lifecycle** — The `cv` CLI and MCP tools give agents session-start briefings, durable memory capture, and session-end summaries; see [docs/agent-integrations.md](docs/agent-integrations.md).
+- **Shared agent memory** — Developer-mode API keys share a namespace-scoped memory pool across agents (`subject_id NULL` + authorship tracking), while customer-scoped subject tokens stay strictly isolated.
 
 Live demo: [contextvault-rho.vercel.app](https://contextvault-rho.vercel.app)
 
@@ -29,7 +32,7 @@ Live demo: [contextvault-rho.vercel.app](https://contextvault-rho.vercel.app)
 
 Memories are written and searched by agents using API keys. Humans never touch the data plane; agents never touch the control plane.
 
-See [docs/api.md](docs/api.md) for the full API contract and [docs/architecture/decisions.md](docs/architecture/decisions.md) for the design rationale.
+See [docs/api.md](docs/api.md) for the full API contract, [docs/agent-integrations.md](docs/agent-integrations.md) for connecting AI agents (MCP + `cv` CLI hooks), and [docs/architecture/decisions.md](docs/architecture/decisions.md) for the design rationale.
 
 ## Project Structure
 
@@ -37,7 +40,9 @@ See [docs/api.md](docs/api.md) for the full API contract and [docs/architecture/
 contextvault/
 ├── frontend/           # Next.js (TypeScript, App Router, Tailwind CSS, ESLint)
 ├── backend/            # FastAPI (Python, SQLAlchemy 2.0, Alembic, Pydantic)
-├── docs/               # Architecture decisions & API docs
+├── cli/cv              # Stdlib-only agent CLI: briefing, remember, session hooks
+├── integrations/       # Ready-to-paste agent configs (Claude Code, AGENTS.md)
+├── docs/               # Architecture decisions, API docs & agent integrations
 ├── docker-compose.yml  # Development-only PostgreSQL + pgvector
 ├── .gitignore
 ├── .env.example

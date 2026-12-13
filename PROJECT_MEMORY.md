@@ -1,6 +1,34 @@
 # ContextVault project handoff
 
-Updated: 2026-12-13
+Updated: 2026-12-13 (agent-continuity initiative)
+
+## Agent continuity initiative — implemented locally, NOT yet deployed
+
+Commits on `main` (local, unpushed): `e3de64b`, `24e2ed8`, `0496981`.
+
+**Stage 1 — backend primitives (24e2ed8):**
+- `projects.slug` + `projects.external_ref` (migration `e5a1c8f3b2d7`, unique per app); `POST /v1/projects/ensure` get-or-create by external_ref→slug→name; `GET /v1/projects/{id}` resolution accepts any of UUID/slug/external_ref/name via `project_ref`.
+- `GET /v1/namespaces` machine endpoint (Bearer) lists agent-permitted namespaces with r/w/d flags.
+- `GET /v1/session/briefing` — one-call session start (project context + memories).
+- MCP tools added: `get_or_create_project`, `session_briefing` (12 tools total).
+- **Breaking semantic change:** developer-mode MCP principals are now namespace-scoped — memories shared (`subject_id NULL`, `created_by_agent_id` = authorship) instead of per-agent silos. Customer tokens/OAuth unchanged.
+- Write-time dedupe: `MEMORY_DEDUPE_SIMILARITY` (default 0.95, 0=off); near-duplicate writes return existing memory with `deduplicated: true`.
+
+**Stage 2 — `cv` CLI (0496981):** `cli/cv`, stdlib-only Python 3. Commands: configure, doctor, namespaces, projects, project ensure, briefing, remember, session-end, `hook session-start|session-end`. Mints a subject token per invocation (subject `cv-cli`, include_shared). Hooks read agent hook JSON on stdin, auto-resolve project from `git remote get-url origin`, always exit 0. Verified e2e against local backend.
+
+**Stage 3 — integrations:** `integrations/claude-code/settings.snippet.json` (SessionStart/SessionEnd hooks), `integrations/agents-md.snippet.md`, `.devin/skills/contextvault/SKILL.md`, `docs/agent-integrations.md`.
+
+**Stage 4 — docs/UI/eval:** `docs/api.md` updated; agent page has "Connect an agent" snippet card; `backend/scripts/eval_retrieval.py` (verified locally: recall@1 0.933, recall@5 1.000).
+
+Tests: 119 passed, 1 skipped, 0 failed (dev DB migrated to head).
+
+**Next steps:**
+1. Deploy: push `main` → Render runs migration `e5a1c8f3b2d7` + new code; Vercel deploys frontend. Confirm `alembic current` on prod after deploy.
+2. Rotate the Devin API key (was pasted in chat) and update `.devin/mcp_config.local.json`.
+3. Set `external_ref` on the prod "ContextVault" project (`b6081938-…`) to `https://github.com/Danny7d/ContextVault` so hooks resolve it.
+4. Dogfood: add Claude Code hooks snippet to `~/.claude/settings.json`, run `cv doctor`, verify briefing injection.
+
+## Earlier state
 
 ## Where work left off
 

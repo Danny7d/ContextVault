@@ -283,9 +283,7 @@ async def get_project_by_ref_for_agent(
     )
     if project is None:
         raise ProjectNotFoundError("Project not found")
-    _p, namespace, state = await _get_project_and_namespace(
-        db, agent=agent, project_id=project.id
-    )
+    _p, namespace, state = await _get_project_and_namespace(db, agent=agent, project_id=project.id)
     await _authorize_project(db, agent=agent, namespace=namespace, operation="read")
     return serialize_project(project, state_version=state.version)
 
@@ -324,9 +322,7 @@ async def ensure_project_for_agent(
             existing.external_ref = payload.external_ref
             await db.commit()
             await db.refresh(existing)
-        _p, _ns, state = await _get_project_and_namespace(
-            db, agent=agent, project_id=existing.id
-        )
+        _p, _ns, state = await _get_project_and_namespace(db, agent=agent, project_id=existing.id)
         await _authorize_project(db, agent=agent, namespace=_ns, operation="read")
         return EnsureProjectResponse(
             project=serialize_project(existing, state_version=state.version),

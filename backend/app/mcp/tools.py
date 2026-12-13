@@ -657,9 +657,7 @@ async def get_or_create_project(
     try:
         async with session_factory() as db:
             runtime = await _resolve_runtime(db, principal, operation="write")
-            result = await ensure_project_for_agent(
-                db, agent=runtime.agent, payload=payload
-            )
+            result = await ensure_project_for_agent(db, agent=runtime.agent, payload=payload)
             return result.model_dump(mode="json")
     except ProjectConflictError as exc:
         raise ToolError(str(exc)) from exc
@@ -832,9 +830,7 @@ async def session_briefing(
     see memories across all subjects in authorized namespaces.
     """
     if not 1 <= memory_limit <= MAX_MCP_BRIEFING_MEMORIES:
-        raise ToolError(
-            f"memory_limit must be between 1 and {MAX_MCP_BRIEFING_MEMORIES}"
-        )
+        raise ToolError(f"memory_limit must be between 1 and {MAX_MCP_BRIEFING_MEMORIES}")
     principal, settings, session_factory, application = _request_dependencies()
     try:
         async with session_factory() as db:
@@ -871,8 +867,7 @@ async def session_briefing(
                     settings=settings,
                     embedding_provider=(
                         application.state.embedding_provider
-                        if getattr(application.state, "embedding_provider", None)
-                        is not None
+                        if getattr(application.state, "embedding_provider", None) is not None
                         else get_embedding_provider(settings)
                     ),
                     agent=runtime.agent,
@@ -880,9 +875,7 @@ async def session_briefing(
                     subject_scope=runtime.subject_scope,
                 )
                 memories = {
-                    "items": [
-                        _memory_search_result(item) for item in search_result.items
-                    ],
+                    "items": [_memory_search_result(item) for item in search_result.items],
                     "total": search_result.total,
                 }
             else:
@@ -906,9 +899,7 @@ async def session_briefing(
 
             return {
                 "project": (
-                    project_context.model_dump(mode="json")
-                    if project_context is not None
-                    else None
+                    project_context.model_dump(mode="json") if project_context is not None else None
                 ),
                 "memories": memories,
             }

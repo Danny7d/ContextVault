@@ -72,9 +72,7 @@ async def get_session_briefing(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Project not found"
             ) from exc
         except ProjectPermissionDeniedError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
     try:
         if q is not None and q.strip():

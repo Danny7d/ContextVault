@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Bot,
   KeyRound,
+  Plug,
   Settings2,
   ShieldCheck,
   Trash2,
@@ -15,6 +16,7 @@ import { type FormEvent, Suspense, useCallback, useEffect, useState } from "reac
 import { AuthenticatedShell } from "@/components/authenticated-shell";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
+  API_BASE_URL,
   ApiClientError,
   createAgentApiKey,
   deleteAgent,
@@ -91,6 +93,7 @@ function AgentDetailContent() {
   const [isIssuingKey, setIsIssuingKey] = useState(false);
   const [oneTimeRawKey, setOneTimeRawKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [referenceNowMs, setReferenceNowMs] = useState<number>(0);
 
   const syncDrafts = useCallback(
@@ -319,6 +322,15 @@ function AgentDetailContent() {
     setCopiedKey(true);
   }
 
+  async function handleCopySnippet(id: string, text: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      return;
+    }
+    await navigator.clipboard.writeText(text);
+    setCopiedSnippet(id);
+    window.setTimeout(() => setCopiedSnippet(null), 2000);
+  }
+
   if (isLoading) {
     return (
       <main className="mx-auto w-full max-w-5xl px-6 py-12">
@@ -368,6 +380,30 @@ function AgentDetailContent() {
       : pendingAction?.kind === "set-mcp-mode"
         ? `Use ${pendingAction.mcpMode} mode`
         : "Confirm";
+
+  const mcpUrl = `${API_BASE_URL}/mcp`;
+  const mcpConfigSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        contextvault: {
+          url: mcpUrl,
+          headers: { Authorization: "Bearer cv_live_..." },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const cliSnippet = [
+    "# one-time setup on the agent's machine",
+    "ln -sf /path/to/contextvault/cli/cv ~/.local/bin/cv",
+    `cv configure --api-key cv_live_... --url ${API_BASE_URL}`,
+    "cv doctor",
+    "",
+    "# per-repository, agents call:",
+    "cv project ensure --name \"<repo>\" --ref \"$(git remote get-url origin | sed 's/\\.git$//')\"",
+    "cv briefing --project \"$(git remote get-url origin)\"",
+  ].join("\n");
 
   return (
     <main className="mx-auto w-full max-w-5xl space-y-8 px-6 py-10">
@@ -789,6 +825,65 @@ function AgentDetailContent() {
             })}
           </ul>
         )}
+      </section>
+
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 text-teal-600 dark:bg-teal-950 dark:text-teal-300">
+            <Plug className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h2 className="text-lg font-semibold">Connect an agent</h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Two ways to give an agent shared memory: MCP tools for agents that speak MCP,
+              or the <code>cv</code> CLI for session hooks and agents without MCP. Both use
+              this agent&apos;s API key and namespace permissions.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="space-y-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+            <h3 className="text-sm font-semibold">MCP (Streamable HTTP)</h3>
+            <p className="text-xs text-zinc-500">
+              Developer-mode keys need only the Bearer header. Customer-mode keys also
+              require an <code>X-Subject-Token</code> per request.
+            </p>
+            <pre className="overflow-x-auto rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">
+              {mcpConfigSnippet}
+            </pre>
+            <button
+              type="button"
+              onClick={() => void handleCopySnippet("mcp", mcpConfigSnippet)}
+              className="rounded bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+            >
+              {copiedSnippet === "mcp" ? "Copied" : "Copy config"}
+            </button>
+          </div>
+
+          <div className="space-y-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+            <h3 className="text-sm font-semibold">cv CLI (hooks &amp; lifecycle)</h3>
+            <p className="text-xs text-zinc-500">
+              Stdlib-only Python script — session briefing, memory capture, and project
+              continuity for Claude Code hooks, Codex AGENTS.md, and similar agents.
+            </p>
+            <pre className="overflow-x-auto rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">
+              {cliSnippet}
+            </pre>
+            <button
+              type="button"
+              onClick={() => void handleCopySnippet("cli", cliSnippet)}
+              className="rounded bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+            >
+              {copiedSnippet === "cli" ? "Copied" : "Copy commands"}
+            </button>
+          </div>
+        </div>
+
+        <p className="text-xs text-zinc-500">
+          Full guide, hook configs, and per-agent instructions: docs/agent-integrations.md
+          in the repository.
+        </p>
       </section>
 
       <ConfirmDialog

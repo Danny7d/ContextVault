@@ -78,9 +78,12 @@ All endpoints require an authenticated session (`cv_session`). Ownership is alwa
   - Deletes the owned application and cascades child rows (`namespaces`, `agents`, `api_usage_logs`, etc.).
   - Returns `404 Not Found` if missing or owned by another user.
 
-### Namespaces (`/v1/apps/{application_id}/namespaces` & `/v1/namespaces`)
+### Namespaces (`/v1/apps/{application_id}/namespaces`, `/v1/namespaces`, `/v1/namespaces/{namespace_id}`)
 
-All endpoints require a valid human session (`cv_session`) and verify ownership of the parent application. Unowned or nonexistent resources return `404 Not Found`.
+Owner-facing endpoints require a valid human session (`cv_session`) and verify ownership of the parent application. Unowned or nonexistent resources return `404 Not Found`.
+
+- `GET /v1/namespaces` (**machine endpoint**, Bearer API key) -> `200 OK` (`AgentNamespaceListResponse`)
+  - Lists every namespace the authenticated agent holds any permission on, each annotated with `can_read`/`can_write`/`can_delete`. Agents use this for discovery before minting subject tokens or writing memories.
 
 - `POST /v1/apps/{application_id}/namespaces` (CSRF required) -> `201 Created` (`NamespaceResponse`)
   - Body: `{"name": "Support Docs", "slug": "support-docs", "description": "..."}` (`slug` optional; auto-derived from `name` if omitted; client-supplied `application_id` is ignored).
@@ -239,9 +242,12 @@ Responses (`MemoryResponse`) **never** return embedding vectors, API key hashes,
   "version": 1,
   "expires_at": null,
   "created_at": "2026-12-05T00:00:00Z",
-  "updated_at": "2026-12-05T00:00:00Z"
+  "updated_at": "2026-12-05T00:00:00Z",
+  "deduplicated": false
 }
 ```
+
+`deduplicated` is `true` only on a `POST /v1/memories` response that matched an existing near-duplicate (see write-time deduplication below); it is always `false` on reads.
 
 #### `POST /v1/memories`
 Ingests a memory into an authorized namespace (`can_write`) and synchronously generates and persists its 1536-dim `pgvector` embedding in a single atomic transaction.
@@ -260,6 +266,7 @@ Ingests a memory into an authorized namespace (`can_write`) and synchronously ge
   - `tags`: list of non-blank strings, deduplicated preserving order, max `32` tags, each <= `64` chars.
   - `importance_score`: finite float in `[0.0, 1.0]` (default `0.5`).
   - `expires_at`: optional timezone-aware timestamp strictly in the future (normalized to UTC).
+- **Write-time deduplication:** after embedding, the service checks cosine similarity against active memories in the same `(application_id, namespace_id, subject scope)` bucket. When the closest match is at or above `MEMORY_DEDUPE_SIMILARITY` (default `0.95`; `0` disables), no new row is inserted — the existing memory is returned with `deduplicated: true` in the response (HTTP `201`). Dedupe never crosses subject scopes: shared (`subject_id IS NULL`) and subject-tagged memories are different audiences.
 - **Error Responses:** `401`, `403`, `404`, `409` (idempotency conflict/in-progress), `422` (validation), `429` (rate limit), `503` (embedding provider unavailable), `504` (embedding timeout).
 
 #### `GET /v1/memories`
@@ -364,10 +371,10 @@ By default, identity is derived from the verified `(issuer, subject)` pair. For 
 **Direct API key path:** Send `Authorization: Bearer <ContextVault API key>` to `/mcp`; an OAuth/Auth0 integration is not required. The key's namespace access comes from the agent's current `agent_namespace_permissions`, and key validity, owner/agent status, and per-agent rate limits are checked on requests and tool calls.
 
 - `customer` mode is the default for new keys and all existing keys. Every request must also include `X-Subject-Token`, minted by `POST /v1/subject-tokens` using the same API key. Missing, invalid, expired, or differently bound tokens are rejected; there is no fallback to key-wide access. Memory access is the intersection of agent permissions and token namespaces/operations. Shared memories are never visible on this API-key path, even if the token requests shared access. All project tools are blocked.
-- `developer` mode is for trusted server-side developer agents. Without `X-Subject-Token`, memory operations use the agent's permitted namespaces and new memories are stored under a stable private subject for that agent. Project tools are available. If a subject token is supplied, it must be valid and it restricts memory access just like customer mode; shared memories and all project tools remain unavailable for that request.
+- `developer` mode is for trusted server-side developer agents. Without `X-Subject-Token`, memory operations use the agent's permitted namespaces as a **shared namespace scope**: reads see all memories in those namespaces and new memories are written with `subject_id NULL` (shared) plus `created_by_agent_id` recording authorship — so multiple developer agents in one namespace share memory instead of being siloed per agent. Project tools are available. If a subject token is supplied, it must be valid and it restricts memory access just like customer mode; shared memories and all project tools remain unavailable for that request.
 - Change mode with `PATCH /v1/keys/{key_id}/mcp-mode` using the owner's human session and CSRF token. Only the owning human user can change it. Keep developer keys on trusted servers; do not expose them to customer-facing apps.
 
-Tools available through `tools/list` are `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, `create_project`, `list_projects`, `get_project_context`, `update_project_state`, and `append_project_event`. Memory create/update require current namespace write permission; delete requires delete permission; get/search require read permission. Search uses existing hybrid retrieval with subject and namespace filtering. Project context is shared through an authorized project namespace only for OAuth integrations and developer keys without a subject token; it is not scoped to a customer's personal memory subject and does not include conversation transcripts. Customer-mode keys and any API-key request with a subject token cannot use project tools. `create_project` is restricted to developer-mode API keys without a subject token — OAuth integrations cannot create projects because their namespace allowlist is fixed at integration setup; the creating agent automatically receives read/write permission on the new project's namespace. Project state updates and event appends require write permission. State updates require `expected_version`; context includes at most ten recent events. Project event actor identity is assigned by ContextVault, and system event types cannot be supplied by an agent. MCP uses stateless Streamable HTTP exchanges, authenticates each exchange, and does not let an authenticated session be reused by a different principal. Existing REST memory authentication and behavior are unchanged.
+Tools available through `tools/list` are `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, `create_project`, `get_or_create_project`, `session_briefing`, `list_projects`, `get_project_context`, `update_project_state`, and `append_project_event`. Memory create/update require current namespace write permission; delete requires delete permission; get/search require read permission. Search uses existing hybrid retrieval with subject and namespace filtering. Project context is shared through an authorized project namespace only for OAuth integrations and developer keys without a subject token; it is not scoped to a customer's personal memory subject and does not include conversation transcripts. Customer-mode keys and any API-key request with a subject token cannot use project tools. `create_project` is restricted to developer-mode API keys without a subject token — OAuth integrations cannot create projects because their namespace allowlist is fixed at integration setup; the creating agent automatically receives read/write permission on the new project's namespace. Project state updates and event appends require write permission. State updates require `expected_version`; context includes at most ten recent events. Project event actor identity is assigned by ContextVault, and system event types cannot be supplied by an agent. MCP uses stateless Streamable HTTP exchanges, authenticates each exchange, and does not let an authenticated session be reused by a different principal. Existing REST memory authentication and behavior are unchanged.
 
 Example client connection:
 
@@ -393,7 +400,7 @@ This checklist connects an agent (Devin, Claude, a custom client, etc.) to `/mcp
    - **Control plane UI:** each key row has an "MCP mode" selector (`customer`/`developer`) with a confirmation dialog.
    - **API:** `PATCH /v1/keys/{key_id}/mcp-mode` with body `{"mcp_mode": "developer"}` using your owner session cookie and `X-CSRF-Token` header (the token is returned by `GET /v1/auth/me`; it must match the `cv_csrf` cookie).
    - `customer` (default): every `/mcp` request must also carry `X-Subject-Token`. Use for customer-facing agents.
-   - `developer`: trusted server-side agents only — no subject token needed, project tools enabled, memories stored under a private per-agent subject.
+   - `developer`: trusted server-side agents only — no subject token needed, project tools enabled, memories shared at namespace scope (`subject_id NULL`, authorship via `created_by_agent_id`).
 5. **Configure the client** with transport **Streamable HTTP**:
 
    ```text
@@ -410,7 +417,9 @@ This checklist connects an agent (Devin, Claude, a custom client, etc.) to `/mcp
    # "headers": { "Authorization": "Bearer cv_live_…" }
    ```
 
-6. **Verify** with `tools/list` — expect `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, `create_project`, and (for OAuth integrations and developer keys) the project tools `list_projects`, `get_project_context`, `update_project_state`, `append_project_event`.
+6. **Verify** with `tools/list` — expect `create_memory`, `search_memories`, `get_memory`, `update_memory`, `delete_memory`, `create_project`, `get_or_create_project`, `session_briefing`, and (for OAuth integrations and developer keys) the project tools `list_projects`, `get_project_context`, `update_project_state`, `append_project_event`.
+
+For session lifecycle (briefing at start, transcript capture at end) see `docs/agent-integrations.md` — the `cv` CLI and agent hooks cover agents without MCP.
 
 **Troubleshooting:**
 
@@ -424,16 +433,32 @@ This checklist connects an agent (Devin, Claude, a custom client, etc.) to `/mcp
 #### Future Archival Handling (Deferred)
 The `memories.archived_at` column is reserved for a later batch. All Batch 4 read and update queries filter `archived_at IS NULL` so archived rows are excluded by default and return `404` on single-item `GET`/`PATCH`. Future archival endpoints will set/clear `archived_at` and optionally expose an explicit `include_archived=true` filter without changing default behavior.
 
+### Session briefing (`/v1/session`)
+
+One-call session start for agents and CLI tooling (`cv briefing`, `cv hook session-start`).
+
+- `GET /v1/session/briefing` (Bearer API key + `X-Subject-Token` when `REQUIRE_SUBJECT_TOKEN=true`) -> `200 OK` (`SessionBriefingResponse`)
+  - Query params: `project_ref` (optional; resolves a project by UUID, `external_ref`, `slug`, or `name` — same resolution order as `POST /v1/projects/ensure`), `q` (optional; ranks memories by hybrid search instead of recency), `memory_limit` (1–25, default 5).
+  - Returns `project` (`ProjectContextResponse`: project + state + up to 10 recent events) when `project_ref` resolves, plus `memories` drawn from the project's namespace — or across all readable namespaces when no project is given.
+  - `404` unknown project ref, `403` without read permission, `422` invalid params.
+
 ### Projects (`/v1/projects`)
 
 Project Context lets multiple agents collaborate on the same software project with continuity. A **project** belongs to one application and owns a **dedicated namespace** created atomically with it — all access is authorized through the existing `agent_namespace_permissions` on that namespace (`can_read`/`can_write`/`can_delete`). There is no separate project authorization model and no client-supplied ownership fields are trusted.
 
+Projects carry two stable cross-agent identifiers besides `id`:
+
+- `slug` — lowercase alphanumeric words separated by hyphens, unique per application (auto-derived from `name` when omitted).
+- `external_ref` — optional free-form stable reference (max 512 chars), unique per application when set. Intended for the normalized git origin URL (e.g. `https://github.com/org/repo`), so every agent working in the same repository converges on the same project.
+
 - `POST /v1/projects` (Bearer API key) -> `201 Created` (`ProjectResponse`)
-  - Body: `{"name": "Checkout Refactor", "description": "...", "status": "active"}` (`status`: `active` | `on_hold` | `completed` | `archived`).
-  - Creates the namespace (`project-<slug>`), project, initial empty state (version 1), and a `project_created` event in **one transaction**. Any active agent in the application may create a project; a duplicate name in the same application returns `409 Conflict`.
+  - Body: `{"name": "Checkout Refactor", "slug": "checkout-refactor", "external_ref": "https://github.com/org/repo", "description": "...", "status": "active"}` (`status`: `active` | `on_hold` | `completed` | `archived`; `slug`/`external_ref` optional).
+  - Creates the namespace (`project-<slug>`), project, initial empty state (version 1), and a `project_created` event in **one transaction**. Any active agent in the application may create a project; a duplicate name/slug/external_ref in the same application returns `409 Conflict`.
+- `POST /v1/projects/ensure` (Bearer API key) -> `200 OK` (`EnsureProjectResponse`: `{"project": ProjectResponse, "created": bool}`)
+  - Same body as `POST /v1/projects`. **Get-or-create**: resolves an existing project by `external_ref`, then `slug`, then `name`; creates only when nothing matches. On a name match with a null `external_ref`, the supplied ref is adopted. This is the recommended entry point for agents — it is idempotent and safe to call every session.
 - `GET /v1/projects` -> `200 OK` (`ProjectListResponse`) — only projects whose namespace the agent can `read`.
 - `GET /v1/projects/{project_id}` -> `200 OK` (`ProjectResponse`, includes `state_version`). `404` cross-application, `403` without `can_read`.
-- `PATCH /v1/projects/{project_id}` -> `200 OK` — update `name`/`description`/`status` (`can_write`); appends a `project_updated` event.
+- `PATCH /v1/projects/{project_id}` -> `200 OK` — update `name`/`slug`/`external_ref`/`description`/`status` (`can_write`); appends a `project_updated` event.
 - `GET /v1/projects/{project_id}/state` -> `200 OK` (`ProjectStateResponse`) — structured state: `objective`, `technology_stack`, `decisions[{title, details}]`, `completed_work`, `work_in_progress`, `outstanding_tasks`, `blockers`, `next_actions`, plus `version`.
 - `PUT /v1/projects/{project_id}/state` -> `200 OK` — **full-state replacement** (`can_write`). Body is the complete state document plus required `expected_version`; a stale version returns `409 Conflict` (optimistic concurrency, row-locked). Success increments `version` and appends a `state_updated` event in the same transaction — state and history can never diverge.
 - `GET /v1/projects/{project_id}/events` -> `200 OK` (`ProjectEventListResponse`) — append-only history, newest first; optional `?event_type=` filter (`project_created`, `project_updated`, `state_updated`, `decision_recorded`, `task_started`, `task_completed`, `blocker_discovered`, `architecture_changed`, `note_added`), `limit`/`offset` pagination.

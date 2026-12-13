@@ -34,8 +34,17 @@ def test_session_excerpt_extracts_user_and_assistant_text(tmp_path):
                     "content": [{"type": "text", "text": "fixed it"}],
                 },
             },
-            {"type": "user", "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"}},
-            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash"}]}},
+            {
+                "type": "user",
+                "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"},
+            },
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "name": "Bash"}],
+                },
+            },
             {"type": "summary", "summary": "ignored"},
         ],
     )
@@ -75,9 +84,7 @@ def test_ref_variants_cover_git_suffix():
 
 
 def test_normalize_ref_handles_scp_style_git_url():
-    assert (
-        cv._normalize_ref("git@github.com:org/repo.git") == "https://github.com/org/repo.git"
-    )
+    assert cv._normalize_ref("git@github.com:org/repo.git") == "https://github.com/org/repo.git"
     assert cv._normalize_ref(" https://github.com/org/repo/ ") == "https://github.com/org/repo"
 
 

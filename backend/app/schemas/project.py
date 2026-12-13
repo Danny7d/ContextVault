@@ -116,9 +116,7 @@ class ProjectCreateRequest(BaseModel):
     @field_validator("slug")
     @classmethod
     def validate_slug(cls, value: str | None) -> str | None:
-        cleaned = _clean_optional_text(
-            value, field_name="slug", max_length=MAX_PROJECT_SLUG_LENGTH
-        )
+        cleaned = _clean_optional_text(value, field_name="slug", max_length=MAX_PROJECT_SLUG_LENGTH)
         if cleaned is not None and not _SLUG_PATTERN.fullmatch(cleaned):
             raise ValueError("slug must be lowercase alphanumeric words separated by hyphens")
         return cleaned
