@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""cv — ContextVault agent CLI.
+
+Stdlib-only client for the ContextVault data plane. Agents and shell hooks
+use it for session briefing, memory capture, and project continuity without
+an SDK. Auth comes from CONTEXTVAULT_API_KEY / CONTEXTVAULT_URL env vars or
+~/.config/contextvault/config.json (see `cv configure`).
+
+Data-plane calls (memories, session briefing) mint a short-lived subject
+token per invocation, so no token state is persisted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_URL = "https://contextvault-ahlx.onrender.com"
+DEFAULT_SUBJECT_ID = "cv-cli"
+CONFIG_PATH = Path.home() / ".config" / "contextvault" / "config.json"
+TOKEN_TTL_SECONDS = 3600
+MEMORY_CONTENT_LIMIT = 32000
+TRANSCRIPT_TAIL_BYTES = 512 * 1024
+SESSION_EXCERPT_MESSAGES = 8
+SESSION_EXCERPT_CHARS = 1200
+
+
+class CvError(Exception):
+    pass
+
+
+def _config() -> dict:
+    cfg = {}
+    if CONFIG_PATH.exists():
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CvError(f"cannot read {CONFIG_PATH}: {exc}") from exc
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _setting(name: str, cfg_key: str) -> str | None:
+    return os.environ.get(name) or _config().get(cfg_key)
+
+
+def api_url() -> str:
+    url = (_setting("CONTEXTVAULT_URL", "url") or DEFAULT_URL).rstrip("/")
+    return url
+
+
+def api_key() -> str:
+    key = _setting("CONTEXTVAULT_API_KEY", "api_key")
+    if not key:
+        raise CvError(
+            "no API key: set CONTEXTVAULT_API_KEY or run `cv configure --api-key cv_live_...`"
+        )
+    return key
+
+
+def subject_id() -> str:
+    return os.environ.get("CONTEXTVAULT_SUBJECT_ID") or _config().get(
+        "subject_id"
+    ) or DEFAULT_SUBJECT_ID
+
+
+def _request(
+    method: str,
+    path: str,
+    *,
+    body: dict | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict | list | None]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        api_url() + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {api_key()}",
+            "Content-Type": "application/json",
+            **(headers or {}),
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            return resp.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            payload = json.loads(exc.read() or b"{}")
+            detail = payload.get("detail", "") if isinstance(payload, dict) else ""
+        except Exception:
+            pass
+        raise CvError(f"HTTP {exc.code} {method} {path}: {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise CvError(f"cannot reach {api_url()}: {exc.reason}") from exc
+    except (TimeoutError, OSError) as exc:
+        raise CvError(f"request to {api_url()} failed: {exc}") from exc
+
+
+def _get(path: str) -> dict | list:
+    _, payload = _request("GET", path)
+    return payload
+
+
+def _post(path: str, body: dict, headers: dict[str, str] | None = None) -> dict:
+    _, payload = _request("POST", path, body=body, headers=headers)
+    return payload if isinstance(payload, dict) else {}
+
+
+def list_namespaces() -> list[dict]:
+    payload = _get("/v1/namespaces")
+    return payload.get("items", []) if isinstance(payload, dict) else []
+
+
+def subject_headers() -> dict[str, str]:
+    """Mint a short-lived subject token covering all namespaces this agent can read/write."""
+    namespaces = list_namespaces()
+    writable = [ns for ns in namespaces if ns.get("can_write")]
+    namespace_ids = [ns["id"] for ns in writable] or [ns["id"] for ns in namespaces]
+    if not namespace_ids:
+        raise CvError("agent has no namespace permissions; grant access in the dashboard")
+    token = _post(
+        "/v1/subject-tokens",
+        {
+            "subject_id": subject_id(),
+            "namespace_ids": namespace_ids,
+            "operations": ["read", "write"],
+            "include_shared": True,
+            "ttl_seconds": TOKEN_TTL_SECONDS,
+        },
+    )
+    return {"X-Subject-Token": token["subject_token"]}
+
+
+def _find_namespace(ref: str) -> dict:
+    ref = ref.strip().lower()
+    for ns in list_namespaces():
+        if ref in {ns["id"].lower(), ns.get("slug", "").lower(), ns["name"].lower()}:
+            return ns
+    raise CvError(f"namespace not found or not permitted: {ref}")
+
+
+def _normalize_ref(ref: str) -> str:
+    ref = ref.strip()
+    if ref.startswith("git@"):
+        host, _, path = ref[4:].partition(":")
+        ref = f"https://{host}/{path}"
+    return ref.rstrip("/")
+
+
+def _ref_variants(ref: str) -> list[str]:
+    """Match tolerance for external_ref: with/without a trailing .git."""
+    variants = [ref]
+    if ref.endswith(".git"):
+        variants.append(ref[:-4])
+    else:
+        variants.append(ref + ".git")
+    return list(dict.fromkeys(v for v in variants if v))
+
+
+def resolve_project(ref: str) -> dict:
+    """Resolve a project by UUID, external_ref, slug, or name from the agent's list."""
+    projects = _get("/v1/projects?limit=100")
+    items = projects.get("items", []) if isinstance(projects, dict) else []
+    for candidate in _ref_variants(_normalize_ref(ref)):
+        needle = candidate.lower()
+        for project in items:
+            candidates = {
+                str(project.get("id", "")).lower(),
+                (project.get("slug") or "").lower(),
+                (project.get("external_ref") or "").lower(),
+                (project.get("name") or "").lower(),
+            }
+            if needle in candidates:
+                return project
+    raise CvError(f"project not found or not readable: {ref}")
+
+
+def _git_remote_url(cwd: Path) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    url = out.stdout.strip()
+    if not url:
+        return None
+    if url.startswith("git@"):
+        host, _, path = url[4:].partition(":")
+        url = f"https://{host}/{path}"
+    url = url.removesuffix(".git").rstrip("/")
+    return url or None
+
+
+def detect_project_ref(cwd: Path) -> str | None:
+    """Best-effort stable project ref for a working directory.
+
+    Priority: CONTEXTVAULT_PROJECT_REF env, then the git origin remote URL
+    normalized to https without a .git suffix — the same value agents should
+    pass as external_ref to `cv project ensure`.
+    """
+    forced = os.environ.get("CONTEXTVAULT_PROJECT_REF")
+    if forced:
+        return forced.strip() or None
+    return _git_remote_url(cwd)
+
+
+def _resolve_project_for_dir(cwd: Path) -> dict | None:
+    ref = detect_project_ref(cwd)
+    if not ref:
+        return None
+    try:
+        return resolve_project(ref)
+    except CvError:
+        return None
+
+
+def _read_hook_stdin() -> dict:
+    """Parse the JSON payload agent hooks pass on stdin (Claude Code format)."""
+    try:
+        raw = sys.stdin.read()
+    except OSError:
+        return {}
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def namespace_for_write(args: argparse.Namespace) -> str:
+    if args.project:
+        return resolve_project(args.project)["namespace_id"]
+    if args.namespace:
+        return _find_namespace(args.namespace)["id"]
+    raise CvError("memory writes need --project REF or --namespace SLUG")
+
+
+# ---------------------------------------------------------------------------
+# commands
+
+
+def cmd_configure(args: argparse.Namespace) -> int:
+    cfg = _config()
+    if args.api_key:
+        cfg["api_key"] = args.api_key.strip()
+    if args.url:
+        cfg["url"] = args.url.strip().rstrip("/")
+    if args.subject_id:
+        cfg["subject_id"] = args.subject_id.strip()
+    if not cfg.get("api_key"):
+        raise CvError("nothing to save: pass --api-key, --url, or --subject-id")
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+    CONFIG_PATH.chmod(0o600)
+    print(f"wrote {CONFIG_PATH}")
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    ok = True
+
+    def check(label: str, fn) -> None:
+        nonlocal ok
+        try:
+            detail = fn()
+            print(f"PASS  {label}: {detail}")
+        except CvError as exc:
+            ok = False
+            print(f"FAIL  {label}: {exc}")
+
+    url = _setting("CONTEXTVAULT_URL", "url") or DEFAULT_URL
+    print(f"url:      {url}")
+    print(f"subject:  {subject_id()}")
+    check("api key configured", lambda: "set" if api_key() else "missing")
+    check("namespaces readable", lambda: f"{len(list_namespaces())} namespace(s)")
+    check(
+        "subject token mintable",
+        lambda: "ok" if subject_headers().get("X-Subject-Token") else "failed",
+    )
+    return 0 if ok else 1
+
+
+def cmd_namespaces(args: argparse.Namespace) -> int:
+    items = list_namespaces()
+    if args.json:
+        print(json.dumps({"items": items}, indent=2))
+        return 0
+    for ns in items:
+        perms = "".join(
+            flag
+            for flag, on in (("r", ns.get("can_read")), ("w", ns.get("can_write")), ("d", ns.get("can_delete")))
+            if on
+        )
+        print(f"{ns['id']}  {ns.get('slug') or '-':<24} {ns['name']:<32} [{perms}]")
+    print(f"{len(items)} namespace(s)")
+    return 0
+
+
+def cmd_projects(args: argparse.Namespace) -> int:
+    payload = _get("/v1/projects?limit=100")
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    if args.json:
+        print(json.dumps({"items": items}, indent=2))
+        return 0
+    for p in items:
+        ref = p.get("external_ref") or p.get("slug") or p.get("name")
+        print(f"{p['id']}  {p.get('status', '-'):<10} {ref}")
+    print(f"{len(items)} project(s)")
+    return 0
+
+
+def cmd_project_ensure(args: argparse.Namespace) -> int:
+    body = {"name": args.name}
+    if args.ref:
+        body["external_ref"] = args.ref
+    if args.slug:
+        body["slug"] = args.slug
+    if args.description:
+        body["description"] = args.description
+    result = _post("/v1/projects/ensure", body)
+    project = result.get("project", {})
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        verb = "created" if result.get("created") else "resolved"
+        print(f"{verb}: {project.get('name')} ({project.get('id')}) slug={project.get('slug')}")
+    return 0
+
+
+def cmd_briefing(args: argparse.Namespace) -> int:
+    params = [f"memory_limit={args.limit}"]
+    if args.project:
+        params.append("project_ref=" + urllib.parse.quote(args.project))
+    if args.query:
+        params.append("q=" + urllib.parse.quote(args.query))
+    payload = _get("/v1/session/briefing?" + "&".join(params))
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    sys.stdout.write(format_briefing(payload))
+    return 0
+
+
+def format_briefing(payload: dict) -> str:
+    lines: list[str] = []
+    project_ctx = payload.get("project")
+    if project_ctx:
+        project = project_ctx.get("project", {})
+        state = project_ctx.get("state") or {}
+        lines.append(f"# ContextVault briefing — {project.get('name')}")
+        lines.append(f"project: {project.get('id')}  status={project.get('status')}")
+        if project.get("description"):
+            lines.append(f"description: {project['description']}")
+        if state.get("objective"):
+            lines.append(f"objective: {state['objective']}")
+        for label, key in (
+            ("technology", "technology_stack"),
+            ("decisions", "decisions"),
+            ("completed", "completed_work"),
+            ("in progress", "work_in_progress"),
+            ("outstanding", "outstanding_tasks"),
+            ("blockers", "blockers"),
+            ("next actions", "next_actions"),
+        ):
+            items = state.get(key) or []
+            if not items:
+                continue
+            lines.append(f"{label}:")
+            for item in items:
+                if isinstance(item, dict):
+                    title = item.get("title", "")
+                    detail = item.get("details") or item.get("rationale") or ""
+                    lines.append(f"  - {title}" + (f": {detail}" if detail else ""))
+                else:
+                    lines.append(f"  - {item}")
+        events = project_ctx.get("recent_events") or []
+        if events:
+            lines.append("recent events:")
+            for ev in events[:5]:
+                summary = ev.get("payload", {}).get("summary") or ev.get("event_type")
+                lines.append(f"  - {ev.get('event_type')}: {summary}")
+    else:
+        lines.append("# ContextVault briefing")
+        lines.append("no project resolved; showing memories across readable namespaces")
+
+    memories = (payload.get("memories") or {}).get("items") or []
+    if memories:
+        lines.append(f"memories ({len(memories)}):")
+        for mem in memories:
+            tags = ",".join(mem.get("tags") or [])
+            suffix = f" [{tags}]" if tags else ""
+            lines.append(f"  - {mem['content']}{suffix}")
+    else:
+        lines.append("memories: none")
+    return "\n".join(lines) + "\n"
+
+
+def _read_stdin_or_file(text: str | None) -> str:
+    if text == "-":
+        return sys.stdin.read()
+    return text or ""
+
+
+def cmd_remember(args: argparse.Namespace) -> int:
+    content = _read_stdin_or_file(args.content).strip()
+    if not content:
+        raise CvError("empty memory content (pass text or '-' for stdin)")
+    if len(content) > MEMORY_CONTENT_LIMIT:
+        raise CvError(f"content exceeds {MEMORY_CONTENT_LIMIT} chars")
+
+    namespace_id = namespace_for_write(args)
+    body: dict = {
+        "namespace_id": namespace_id,
+        "content": content,
+        "tags": args.tag or [],
+        "importance_score": args.importance,
+    }
+    if args.metadata:
+        try:
+            body["metadata"] = json.loads(args.metadata)
+        except json.JSONDecodeError as exc:
+            raise CvError(f"--metadata is not valid JSON: {exc}") from exc
+    result = _post("/v1/memories", body, headers=subject_headers())
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        flag = " (deduplicated)" if result.get("deduplicated") else ""
+        print(f"remembered {result.get('id')}{flag}")
+    return 0
+
+
+def _extract_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
+def _read_tail(path: Path, max_bytes: int) -> str:
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            fh.readline()  # discard partial first line
+        return fh.read().decode("utf-8", errors="replace")
+
+
+def session_excerpt(transcript: Path) -> str:
+    """Heuristic tail of a Claude-Code-style JSONL transcript -> compact text."""
+    if not transcript.exists():
+        raise CvError(f"transcript not found: {transcript}")
+    turns: list[tuple[str, str]] = []
+    for line in _read_tail(transcript, TRANSCRIPT_TAIL_BYTES).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        role = record.get("type") or (record.get("message") or {}).get("role")
+        if role not in ("user", "assistant"):
+            continue
+        text = _extract_text((record.get("message") or {}).get("content"))
+        text = text.strip()
+        if not text or text.startswith("<"):
+            continue
+        turns.append((role, text))
+    turns = turns[-SESSION_EXCERPT_MESSAGES:]
+    if not turns:
+        raise CvError("no user/assistant text found in transcript tail")
+    out: list[str] = []
+    for role, text in turns:
+        clipped = text[:SESSION_EXCERPT_CHARS]
+        if len(text) > SESSION_EXCERPT_CHARS:
+            clipped += "…"
+        out.append(f"{role}: {clipped}")
+    return "\n".join(out)[:MEMORY_CONTENT_LIMIT]
+
+
+def _store_session_summary(
+    *,
+    project: dict | None,
+    namespace_id: str | None,
+    summary: str,
+    as_json: bool,
+) -> None:
+    tags = ["session-summary"]
+    if project and project.get("slug"):
+        tags.append(project["slug"])
+
+    if namespace_id:
+        memory_body = {
+            "namespace_id": namespace_id,
+            "content": summary[:MEMORY_CONTENT_LIMIT],
+            "tags": tags,
+            "importance_score": 0.6,
+            "metadata": {"source": "cv-cli", "kind": "session-end"},
+        }
+        result = _post("/v1/memories", memory_body, headers=subject_headers())
+        if as_json:
+            print(json.dumps({"memory": result}, indent=2))
+        else:
+            flag = " (deduplicated)" if result.get("deduplicated") else ""
+            print(f"session summary stored {result.get('id')}{flag}")
+    elif as_json:
+        print(json.dumps({"memory": None, "note": "no namespace; skipped memory"}))
+    else:
+        print("no project/namespace resolved; skipped memory storage", file=sys.stderr)
+
+    if project:
+        event = _post(
+            f"/v1/projects/{project['id']}/events",
+            {
+                "event_type": "note_added",
+                "summary": "Session ended; summary captured by cv session-end",
+                "payload": {"source": "cv-cli", "kind": "session-end"},
+            },
+        )
+        if not as_json:
+            print(f"project event recorded {event.get('id')}")
+
+
+def cmd_session_end(args: argparse.Namespace) -> int:
+    project = resolve_project(args.project) if args.project else None
+    namespace_id = (
+        project["namespace_id"]
+        if project
+        else (_find_namespace(args.namespace)["id"] if args.namespace else None)
+    )
+
+    if args.summary:
+        summary = args.summary.strip()
+    elif args.transcript:
+        excerpt = session_excerpt(Path(args.transcript).expanduser())
+        summary = f"Session transcript tail:\n{excerpt}"
+    else:
+        raise CvError("session-end needs --transcript PATH or --summary TEXT")
+
+    _store_session_summary(
+        project=project, namespace_id=namespace_id, summary=summary, as_json=args.json
+    )
+    return 0
+
+
+def _hook_project_and_namespace(cwd: Path) -> tuple[dict | None, str | None]:
+    project = _resolve_project_for_dir(cwd)
+    namespace_id = (
+        project["namespace_id"]
+        if project
+        else (
+            _find_namespace(os.environ["CONTEXTVAULT_NAMESPACE"])["id"]
+            if os.environ.get("CONTEXTVAULT_NAMESPACE")
+            else None
+        )
+    )
+    return project, namespace_id
+
+
+def cmd_hook_session_start(args: argparse.Namespace) -> int:
+    """Agent SessionStart hook: inject a compact briefing into the session.
+
+    Reads the hook JSON on stdin, resolves the project from the git remote,
+    and prints the briefing to stdout. Always exits 0 — a ContextVault outage
+    must never block the agent session.
+    """
+    try:
+        data = _read_hook_stdin()
+        cwd = Path(data.get("cwd") or os.getcwd())
+        params = ["memory_limit=8"]
+        project = _resolve_project_for_dir(cwd)
+        if project:
+            params.append("project_ref=" + urllib.parse.quote(project["id"]))
+        payload = _get("/v1/session/briefing?" + "&".join(params))
+        sys.stdout.write(format_briefing(payload))
+    except CvError as exc:
+        print(f"cv: session-start hook skipped: {exc}", file=sys.stderr)
+    return 0
+
+
+def cmd_hook_session_end(args: argparse.Namespace) -> int:
+    """Agent SessionEnd hook: persist a transcript-tail summary.
+
+    Reads transcript_path/cwd from the hook JSON on stdin, resolves the
+    project from the git remote, stores a session-summary memory, and appends
+    a project event. Always exits 0.
+    """
+    try:
+        data = _read_hook_stdin()
+        cwd = Path(data.get("cwd") or os.getcwd())
+        transcript = data.get("transcript_path")
+        project, namespace_id = _hook_project_and_namespace(cwd)
+
+        if args.summary:
+            summary = args.summary.strip()
+        elif transcript:
+            excerpt = session_excerpt(Path(transcript).expanduser())
+            summary = f"Session transcript tail:\n{excerpt}"
+        else:
+            print("cv: session-end hook: no transcript_path in hook payload", file=sys.stderr)
+            return 0
+
+        _store_session_summary(
+            project=project, namespace_id=namespace_id, summary=summary, as_json=False
+        )
+    except CvError as exc:
+        print(f"cv: session-end hook skipped: {exc}", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cv", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("configure", help="save API key/url to ~/.config/contextvault/config.json")
+    p.add_argument("--api-key")
+    p.add_argument("--url")
+    p.add_argument("--subject-id")
+    p.set_defaults(func=cmd_configure)
+
+    p = sub.add_parser("doctor", help="check connectivity, auth, and permissions")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("namespaces", help="list namespaces this agent can access")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_namespaces)
+
+    p = sub.add_parser("projects", help="list projects visible to this agent")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_projects)
+
+    p = sub.add_parser("project", help="project operations")
+    project_sub = p.add_subparsers(dest="project_command", required=True)
+    pe = project_sub.add_parser("ensure", help="get-or-create a project by ref/slug/name")
+    pe.add_argument("--name", required=True)
+    pe.add_argument("--ref", help="stable external_ref, e.g. git remote URL")
+    pe.add_argument("--slug")
+    pe.add_argument("--description")
+    pe.add_argument("--json", action="store_true")
+    pe.set_defaults(func=cmd_project_ensure)
+
+    p = sub.add_parser("briefing", help="one-call session-start context (project + memories)")
+    p.add_argument("--project", help="project UUID, external_ref, slug, or name")
+    p.add_argument("--query", "-q", help="rank memories by query instead of recency")
+    p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_briefing)
+
+    p = sub.add_parser("remember", help="store a memory")
+    p.add_argument("content", help="memory text, or '-' to read stdin")
+    p.add_argument("--project", help="attach to a project's namespace")
+    p.add_argument("--namespace", help="namespace UUID, slug, or name")
+    p.add_argument("--tag", action="append", help="tag (repeatable)")
+    p.add_argument("--importance", type=float, default=0.5)
+    p.add_argument("--metadata", help="JSON object string")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_remember)
+
+    p = sub.add_parser("session-end", help="capture session tail as a memory + project event")
+    p.add_argument("--transcript", help="path to agent transcript JSONL")
+    p.add_argument("--summary", help="explicit summary text instead of transcript parsing")
+    p.add_argument("--project", help="project UUID, external_ref, slug, or name")
+    p.add_argument("--namespace", help="namespace UUID, slug, or name (if no project)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_session_end)
+
+    p = sub.add_parser("hook", help="agent hook entry points (reads hook JSON on stdin)")
+    hook_sub = p.add_subparsers(dest="hook_command", required=True)
+    hs = hook_sub.add_parser("session-start", help="emit session briefing for context injection")
+    hs.set_defaults(func=cmd_hook_session_start)
+    he = hook_sub.add_parser("session-end", help="persist transcript-tail summary")
+    he.add_argument("--summary", help="explicit summary instead of transcript parsing")
+    he.set_defaults(func=cmd_hook_session_end)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except CvError as exc:
+        print(f"cv: error: {exc}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
