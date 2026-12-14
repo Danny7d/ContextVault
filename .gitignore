@@ -62,3 +62,6 @@ Thumbs.db
 # Devin CLI local MCP config (contains secrets)
 .devin/mcp_config.local.json
 .devin/config.local.json
+
+# Local DB migration artifacts (contain credentials)
+.migration/
