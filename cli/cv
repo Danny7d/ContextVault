@@ -13,23 +13,50 @@ token per invocation, so no token state is persisted.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_URL = "https://contextvault-ahlx.onrender.com"
 DEFAULT_SUBJECT_ID = "cv-cli"
 CONFIG_PATH = Path.home() / ".config" / "contextvault" / "config.json"
 TOKEN_TTL_SECONDS = 3600
+HTTP_TIMEOUT_SECONDS = 90
+HTTP_MAX_ATTEMPTS = 3
+HTTP_RETRY_BACKOFF_SECONDS = (1.0, 2.0)
+HTTP_RETRYABLE_STATUSES = {502, 503, 504}
 MEMORY_CONTENT_LIMIT = 32000
 TRANSCRIPT_TAIL_BYTES = 512 * 1024
 SESSION_EXCERPT_MESSAGES = 8
 SESSION_EXCERPT_CHARS = 1200
+DEVIN_CLI_DIR = Path.home() / ".local" / "share" / "devin" / "cli"
+DEVIN_TRANSCRIPTS_DIR = DEVIN_CLI_DIR / "transcripts"
+DEVIN_SESSIONS_DB = DEVIN_CLI_DIR / "sessions.db"
+DEVIN_SESSION_ROW_LIMIT = 1200
+SESSION_SUMMARY_MAX_CHARS = 24000
+SESSION_REQUEST_CHARS = 1500
+SESSION_FINAL_MESSAGE_CHARS = 12000
+SESSION_KEY_RESULT_LIMIT = 14
+SESSION_KEY_RESULT_CHARS = 500
+PENDING_LAST_MESSAGE_CHARS = 20000
+HOOK_HTTP_TIMEOUT_SECONDS = 12
+HOOK_HTTP_MAX_ATTEMPTS = 2
+HOOK_HTTP_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+PENDING_FLUSH_MAX_RECORDS = 3
+PENDING_FLUSH_BUDGET_SECONDS = 20.0
+SESSION_START_FLUSH_TIMEOUT_SECONDS = 5.0
+SESSION_START_FLUSH_MAX_ATTEMPTS = 1
+DEFAULT_PENDING_MIN_AGE_SECONDS = 60
 
 
 class CvError(Exception):
@@ -76,6 +103,9 @@ def _request(
     *,
     body: dict | None = None,
     headers: dict[str, str] | None = None,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+    max_attempts: int = HTTP_MAX_ATTEMPTS,
+    retry_backoff: tuple[float, ...] = HTTP_RETRY_BACKOFF_SECONDS,
 ) -> tuple[int, dict | list | None]:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
@@ -88,42 +118,67 @@ def _request(
             **(headers or {}),
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read()
-            return resp.status, json.loads(raw) if raw else None
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    last_exc: CvError | None = None
+    attempts = max(1, max_attempts)
+    for attempt in range(attempts):
+        if attempt:
+            backoff = retry_backoff[min(attempt - 1, len(retry_backoff) - 1)] if retry_backoff else 0
+            if backoff:
+                time.sleep(backoff)
         try:
-            payload = json.loads(exc.read() or b"{}")
-            detail = payload.get("detail", "") if isinstance(payload, dict) else ""
-        except Exception:
-            pass
-        raise CvError(f"HTTP {exc.code} {method} {path}: {detail or exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        raise CvError(f"cannot reach {api_url()}: {exc.reason}") from exc
-    except (TimeoutError, OSError) as exc:
-        raise CvError(f"request to {api_url()} failed: {exc}") from exc
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            if exc.code in HTTP_RETRYABLE_STATUSES and attempt < attempts - 1:
+                last_exc = CvError(
+                    f"HTTP {exc.code} {method} {path}: server unavailable, retrying"
+                )
+                continue
+            detail = ""
+            try:
+                payload = json.loads(exc.read() or b"{}")
+                detail = payload.get("detail", "") if isinstance(payload, dict) else ""
+            except Exception:
+                pass
+            raise CvError(f"HTTP {exc.code} {method} {path}: {detail or exc.reason}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if attempt < attempts - 1:
+                last_exc = CvError(f"request to {api_url()} failed: {reason}; retrying")
+                continue
+            raise CvError(f"cannot reach {api_url()}: {reason}") from exc
+    raise last_exc or CvError(f"request to {api_url()} failed")
 
 
-def _get(path: str) -> dict | list:
-    _, payload = _request("GET", path)
+def _get(path: str, headers: dict[str, str] | None = None, **request_opts) -> dict | list:
+    _, payload = _request("GET", path, headers=headers, **request_opts)
     return payload
 
 
-def _post(path: str, body: dict, headers: dict[str, str] | None = None) -> dict:
-    _, payload = _request("POST", path, body=body, headers=headers)
+def _post(path: str, body: dict, headers: dict[str, str] | None = None, **request_opts) -> dict:
+    _, payload = _request("POST", path, body=body, headers=headers, **request_opts)
     return payload if isinstance(payload, dict) else {}
 
 
-def list_namespaces() -> list[dict]:
-    payload = _get("/v1/namespaces")
+def list_namespaces(**request_opts) -> list[dict]:
+    payload = _get("/v1/namespaces", **request_opts)
     return payload.get("items", []) if isinstance(payload, dict) else []
 
 
-def subject_headers() -> dict[str, str]:
+def subject_headers(
+    *,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+    max_attempts: int = HTTP_MAX_ATTEMPTS,
+    retry_backoff: tuple[float, ...] = HTTP_RETRY_BACKOFF_SECONDS,
+) -> dict[str, str]:
     """Mint a short-lived subject token covering all namespaces this agent can read/write."""
-    namespaces = list_namespaces()
+    request_opts = {
+        "timeout": timeout,
+        "max_attempts": max_attempts,
+        "retry_backoff": retry_backoff,
+    }
+    namespaces = list_namespaces(**request_opts)
     writable = [ns for ns in namespaces if ns.get("can_write")]
     namespace_ids = [ns["id"] for ns in writable] or [ns["id"] for ns in namespaces]
     if not namespace_ids:
@@ -137,13 +192,14 @@ def subject_headers() -> dict[str, str]:
             "include_shared": True,
             "ttl_seconds": TOKEN_TTL_SECONDS,
         },
+        **request_opts,
     )
     return {"X-Subject-Token": token["subject_token"]}
 
 
-def _find_namespace(ref: str) -> dict:
+def _find_namespace(ref: str, **request_opts) -> dict:
     ref = ref.strip().lower()
-    for ns in list_namespaces():
+    for ns in list_namespaces(**request_opts):
         if ref in {ns["id"].lower(), ns.get("slug", "").lower(), ns["name"].lower()}:
             return ns
     raise CvError(f"namespace not found or not permitted: {ref}")
@@ -167,9 +223,9 @@ def _ref_variants(ref: str) -> list[str]:
     return list(dict.fromkeys(v for v in variants if v))
 
 
-def resolve_project(ref: str) -> dict:
+def resolve_project(ref: str, **request_opts) -> dict:
     """Resolve a project by UUID, external_ref, slug, or name from the agent's list."""
-    projects = _get("/v1/projects?limit=100")
+    projects = _get("/v1/projects?limit=100", **request_opts)
     items = projects.get("items", []) if isinstance(projects, dict) else []
     for candidate in _ref_variants(_normalize_ref(ref)):
         needle = candidate.lower()
@@ -220,12 +276,12 @@ def detect_project_ref(cwd: Path) -> str | None:
     return _git_remote_url(cwd)
 
 
-def _resolve_project_for_dir(cwd: Path) -> dict | None:
+def _resolve_project_for_dir(cwd: Path, **request_opts) -> dict | None:
     ref = detect_project_ref(cwd)
     if not ref:
         return None
     try:
-        return resolve_project(ref)
+        return resolve_project(ref, **request_opts)
     except CvError:
         return None
 
@@ -351,7 +407,7 @@ def cmd_briefing(args: argparse.Namespace) -> int:
         params.append("project_ref=" + urllib.parse.quote(args.project))
     if args.query:
         params.append("q=" + urllib.parse.quote(args.query))
-    payload = _get("/v1/session/briefing?" + "&".join(params))
+    payload = _get("/v1/session/briefing?" + "&".join(params), headers=subject_headers())
     if args.json:
         print(json.dumps(payload, indent=2))
         return 0
@@ -468,6 +524,25 @@ def _read_tail(path: Path, max_bytes: int) -> str:
         return fh.read().decode("utf-8", errors="replace")
 
 
+def _redact_secrets(text: str) -> str:
+    """Mask credentials that users commonly paste into agent transcripts."""
+    text = re.sub(r"cv_live_[0-9A-Za-z_-]+", "cv_live_[redacted]", text)
+    text = re.sub(
+        r"(?i)bearer\s+[0-9A-Za-z._~+/=-]+", "Bearer [redacted]", text
+    )
+    return text
+
+
+def _format_excerpt(turns: list[tuple[str, str]]) -> str:
+    out: list[str] = []
+    for role, text in turns:
+        clipped = _redact_secrets(text[:SESSION_EXCERPT_CHARS])
+        if len(text) > SESSION_EXCERPT_CHARS:
+            clipped += "…"
+        out.append(f"{role}: {clipped}")
+    return "\n".join(out)[:MEMORY_CONTENT_LIMIT]
+
+
 def session_excerpt(transcript: Path) -> str:
     """Heuristic tail of a Claude-Code-style JSONL transcript -> compact text."""
     if not transcript.exists():
@@ -494,13 +569,366 @@ def session_excerpt(transcript: Path) -> str:
     turns = turns[-SESSION_EXCERPT_MESSAGES:]
     if not turns:
         raise CvError("no user/assistant text found in transcript tail")
-    out: list[str] = []
-    for role, text in turns:
-        clipped = text[:SESSION_EXCERPT_CHARS]
-        if len(text) > SESSION_EXCERPT_CHARS:
-            clipped += "…"
-        out.append(f"{role}: {clipped}")
-    return "\n".join(out)[:MEMORY_CONTENT_LIMIT]
+    return _format_excerpt(turns)
+
+
+def _devin_message_turn(message: dict) -> tuple[str, str] | None:
+    role = message.get("role")
+    if role not in ("user", "assistant"):
+        return None
+    text = _extract_text(message.get("content")).strip()
+    if not text or text.startswith("<"):
+        return None
+    return role, text
+
+
+def _clip_redacted(text: str, limit: int) -> str:
+    redacted = _redact_secrets(text)
+    if len(redacted) <= limit:
+        return redacted
+    return redacted[:limit].rstrip() + "…"
+
+
+_OUTCOME_SKIP_PREFIXES = (
+    "output from command",
+    "<file-view",
+    "warning:",
+    "note:",
+)
+_OUTCOME_SKIP_RE = re.compile(
+    r"(\bINFO\b|\bWARN\b|\bERROR\b|chisel_|toolbox::|windsurf_api_client|"
+    r"session_db|connect_post|create_acp_agent|skills_loading|rules discovery|"
+    r"reading file:|permission decision|model_registry|site-packages|__pycache__|"
+    r"\.py\b|\.pyc\b|\.mdx\b|\bdef\s+\w+|^\d+[:|])",
+    re.IGNORECASE,
+)
+_TEST_RESULT_RE = re.compile(
+    r"(\b\d+\s+(passed|failed)\b|tests? (passed|failed)|"
+    r"Traceback \(most recent call last\)|Exit code: [1-9])",
+    re.IGNORECASE,
+)
+_OUTCOME_HIGH_RE = re.compile(
+    r"(\b\d+\s+(passed|failed)\b|pytest|exit code: [1-9]|traceback|"
+    r"tests? (passed|failed)|session summary stored|"
+    r"project event recorded|hooks discovery|mcp server '.*' connected|briefing)",
+    re.IGNORECASE,
+)
+_OUTCOME_MEDIUM_RE = re.compile(
+    r"(tests?\b|verified|confirmed|success|remembered|diff --stat|\bOK\b|\bFAIL\b)",
+    re.IGNORECASE,
+)
+
+
+def _outcome_score(line: str) -> int:
+    if _TEST_RESULT_RE.search(line):
+        return 4
+    if _OUTCOME_HIGH_RE.search(line):
+        return 3
+    if _OUTCOME_MEDIUM_RE.search(line):
+        return 2
+    if re.search(r"\b(error|failed|failure)\b", line, re.IGNORECASE):
+        return 1
+    return 0
+
+
+def _outcome_lines(texts: list[str]) -> list[str]:
+    seen: set[str] = set()
+    candidates: list[tuple[int, str]] = []
+    for text in texts:
+        for raw in str(text).splitlines():
+            line = raw.strip()
+            if not line or len(line) > 600:
+                continue
+            lowered = line.lower()
+            if lowered.startswith(_OUTCOME_SKIP_PREFIXES) or _OUTCOME_SKIP_RE.search(line):
+                continue
+            score = _outcome_score(line)
+            if score <= 0:
+                continue
+            clipped = _clip_redacted(line, SESSION_KEY_RESULT_CHARS)
+            key = clipped.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append((score, clipped))
+    priority = [line for score, line in candidates if score >= 4]
+    high = [line for score, line in candidates if score == 3]
+    medium = [line for score, line in candidates if score == 2]
+    low = [line for score, line in candidates if score == 1]
+    out = priority[:SESSION_KEY_RESULT_LIMIT]
+    for bucket in (high, medium, low):
+        for line in bucket:
+            if len(out) >= SESSION_KEY_RESULT_LIMIT:
+                return out
+            out.append(line)
+    return out
+
+
+def _compose_session_summary(
+    *,
+    session_id: str,
+    source: str,
+    request: str | None,
+    final_message: str | None,
+    key_results: list[str],
+) -> str:
+    parts = [f"Session summary — Devin session {session_id} ({source})"]
+    if request:
+        parts.append("Request:\n" + _clip_redacted(request, SESSION_REQUEST_CHARS))
+    if key_results:
+        parts.append("Key results:\n" + "\n".join(f"- {line}" for line in key_results))
+    if final_message:
+        parts.append(
+            "Final response:\n"
+            + _clip_redacted(final_message, SESSION_FINAL_MESSAGE_CHARS)
+        )
+    else:
+        parts.append("Final response:\n(none captured)")
+    summary = "\n\n".join(parts)
+    return summary[:SESSION_SUMMARY_MAX_CHARS]
+
+
+def _step_text(step: dict) -> str:
+    text = str(step.get("message") or "").strip()
+    if not text or text.startswith("<"):
+        return ""
+    return text
+
+
+def _observation_texts(step: dict) -> list[str]:
+    observation = step.get("observation")
+    texts: list[str] = []
+    if isinstance(observation, dict):
+        results = observation.get("results") or []
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            content = result.get("content")
+            if isinstance(content, str):
+                texts.append(content)
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "text":
+                        texts.append(str(item.get("text", "")))
+    elif isinstance(observation, str):
+        texts.append(observation)
+    return texts
+
+
+def _devin_transcript_path(
+    session_id: str, transcripts_dir: Path | None = None
+) -> Path:
+    return (transcripts_dir or DEVIN_TRANSCRIPTS_DIR) / f"{session_id}.json"
+
+
+def _devin_summary_from_transcript(
+    session_id: str,
+    *,
+    transcripts_dir: Path | None = None,
+    last_assistant_message: str | None = None,
+) -> dict | None:
+    """Rich session summary from Devin's exported transcript JSON."""
+    path = _devin_transcript_path(session_id, transcripts_dir)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    steps = data.get("steps") if isinstance(data, dict) else None
+    if not isinstance(steps, list):
+        return None
+
+    request = None
+    agent_texts: list[str] = []
+    evidence_texts: list[str] = []
+    ended_at = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        ts = step.get("timestamp")
+        if isinstance(ts, str) and ts:
+            ended_at = ts
+        source = step.get("source")
+        text = _step_text(step)
+        if source == "user" and request is None and text:
+            request = text
+        if source == "agent":
+            if text:
+                agent_texts.append(text)
+            for obs in _observation_texts(step):
+                if obs.strip():
+                    evidence_texts.append(obs)
+
+    final_message = agent_texts[-1] if agent_texts else last_assistant_message
+    key_results = _outcome_lines(evidence_texts)
+    if not (request or final_message or key_results):
+        return None
+    summary = _compose_session_summary(
+        session_id=session_id,
+        source="devin-transcript",
+        request=request,
+        final_message=final_message,
+        key_results=key_results,
+    )
+    return {
+        "text": summary,
+        "source": "devin-transcript",
+        "session_id": session_id,
+        "ended_at": ended_at,
+        "chars": len(summary),
+    }
+
+
+def _devin_first_user_text(
+    conn: sqlite3.Connection, session_id: str
+) -> str | None:
+    try:
+        rows = conn.execute(
+            "select chat_message from message_nodes where session_id = ? "
+            "order by row_id asc limit 100",
+            (session_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    for (raw,) in rows:
+        try:
+            message = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(message, dict):
+            continue
+        turn = _devin_message_turn(message)
+        if turn and turn[0] == "user":
+            return turn[1]
+    return None
+
+
+def _devin_summary_from_db(
+    session_id: str,
+    *,
+    db_path: Path | None = None,
+    last_assistant_message: str | None = None,
+) -> dict | None:
+    """Session summary from sessions.db message_nodes (read-only fallback)."""
+    db_path = db_path or DEVIN_SESSIONS_DB
+    if not db_path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return None
+    try:
+        request = _devin_first_user_text(conn, session_id)
+        rows = conn.execute(
+            "select chat_message from message_nodes "
+            "where session_id = ? order by row_id desc limit ?",
+            (session_id, DEVIN_SESSION_ROW_LIMIT),
+        ).fetchall()
+    except sqlite3.Error:
+        conn.close()
+        return None
+    finally:
+        conn.close()
+
+    turns: list[tuple[str, str]] = []
+    for (raw,) in reversed(rows):
+        try:
+            message = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(message, dict):
+            continue
+        turn = _devin_message_turn(message)
+        if turn and (not turns or turn != turns[-1]):
+            turns.append(turn)
+    if request is None:
+        request = next((text for role, text in turns if role == "user"), None)
+    assistant_texts = [text for role, text in turns if role == "assistant"]
+    final_message = assistant_texts[-1] if assistant_texts else last_assistant_message
+    key_results = _outcome_lines(assistant_texts)
+    if not (request or final_message or key_results):
+        return None
+    summary = _compose_session_summary(
+        session_id=session_id,
+        source="devin-db",
+        request=request,
+        final_message=final_message,
+        key_results=key_results,
+    )
+    return {
+        "text": summary,
+        "source": "devin-db",
+        "session_id": session_id,
+        "chars": len(summary),
+    }
+
+
+def _devin_latest_session_id(cwd: Path) -> str | None:
+    """Most recently active Devin session for a working directory, if any."""
+    if not DEVIN_SESSIONS_DB.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{DEVIN_SESSIONS_DB}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "select id from sessions where working_directory = ? "
+            "order by last_activity_at desc limit 1",
+            (str(cwd),),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return str(row[0]) if row else None
+
+
+def devin_session_capture(
+    session_id: str | None,
+    cwd: Path,
+    *,
+    last_assistant_message: str | None = None,
+) -> dict | None:
+    """Best-effort structured summary for a Devin CLI session.
+
+    Prefers the exported transcript JSON (it retains tool observations such as
+    test results), then falls back to sessions.db message_nodes, then to the
+    Stop hook's last_assistant_message when nothing else is available.
+    """
+    sid = (session_id or "").strip()
+    candidates: list[str] = []
+    if sid:
+        candidates.append(sid)
+    if os.environ.get("DEVIN_PROJECT_DIR"):
+        latest = (_devin_latest_session_id(cwd) or "").strip()
+        if latest and latest not in candidates:
+            candidates.append(latest)
+    for candidate in candidates:
+        capture = _devin_summary_from_transcript(
+            candidate, last_assistant_message=last_assistant_message
+        ) or _devin_summary_from_db(
+            candidate, last_assistant_message=last_assistant_message
+        )
+        if capture:
+            capture["session_id"] = candidate
+            return capture
+    if last_assistant_message and last_assistant_message.strip():
+        summary = _compose_session_summary(
+            session_id=sid or "unknown",
+            source="last-assistant-message",
+            request=None,
+            final_message=last_assistant_message,
+            key_results=[],
+        )
+        return {
+            "text": summary,
+            "source": "last-assistant-message",
+            "session_id": sid or None,
+            "chars": len(summary),
+        }
+    return None
 
 
 def _store_session_summary(
@@ -568,18 +996,540 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     return 0
 
 
-def _hook_project_and_namespace(cwd: Path) -> tuple[dict | None, str | None]:
-    project = _resolve_project_for_dir(cwd)
+def _hook_project_and_namespace(cwd: Path, **request_opts) -> tuple[dict | None, str | None]:
+    project = _resolve_project_for_dir(cwd, **request_opts)
     namespace_id = (
         project["namespace_id"]
         if project
         else (
-            _find_namespace(os.environ["CONTEXTVAULT_NAMESPACE"])["id"]
+            _find_namespace(os.environ["CONTEXTVAULT_NAMESPACE"], **request_opts)["id"]
             if os.environ.get("CONTEXTVAULT_NAMESPACE")
             else None
         )
     )
     return project, namespace_id
+
+
+# ---------------------------------------------------------------------------
+# Hook diagnostics + pending session captures
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _state_dir() -> Path:
+    return Path(
+        os.environ.get("CONTEXTVAULT_STATE_DIR")
+        or (Path.home() / ".local" / "state" / "contextvault")
+    )
+
+
+def _pending_dir() -> Path:
+    return _state_dir() / "pending"
+
+
+def _log_hook_event(event: str, **fields) -> None:
+    record = {"ts": _utcnow(), "event": event, "pid": os.getpid(), **fields}
+    try:
+        path = _state_dir() / "hook-events.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+    except OSError as exc:
+        print(f"cv: hook diagnostic log write failed: {exc}", file=sys.stderr)
+
+
+def _pending_min_age_seconds() -> float:
+    try:
+        return float(
+            os.environ.get("CONTEXTVAULT_PENDING_MIN_AGE_SECONDS")
+            or DEFAULT_PENDING_MIN_AGE_SECONDS
+        )
+    except ValueError:
+        return float(DEFAULT_PENDING_MIN_AGE_SECONDS)
+
+
+def _safe_pending_name(session_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", (session_id or "").strip()) or "unknown"
+    if len(safe) > 120:
+        safe = safe[:80] + "-" + hashlib.sha256(safe.encode()).hexdigest()[:16]
+    return safe
+
+
+def _pending_path(session_id: str) -> Path:
+    return _pending_dir() / f"{_safe_pending_name(session_id)}.json"
+
+
+def _load_pending(session_id: str) -> dict | None:
+    path = _pending_path(session_id)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _save_pending(record: dict) -> bool:
+    session_id = str(record.get("session_id") or "unknown")
+    path = _pending_path(session_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, indent=2, default=str) + "\n")
+        tmp.chmod(0o600)
+        tmp.replace(path)
+        return True
+    except OSError as exc:
+        print(f"cv: pending capture write failed for {session_id}: {exc}", file=sys.stderr)
+        _log_hook_event("pending_write_failed", session_id=session_id, error=str(exc))
+        return False
+
+
+def _new_pending_record(session_id: str, cwd: Path) -> dict:
+    now = _utcnow()
+    return {
+        "version": 1,
+        "session_id": session_id,
+        "cwd": str(cwd),
+        "created_at": now,
+        "updated_at": now,
+        "event_counts": {},
+        "last_stop_at": None,
+        "last_assistant_message": None,
+        "transcript_path": None,
+        "session_end": None,
+        "capture": None,
+        "target": None,
+        "attempts": 0,
+        "status": "pending",
+        "last_error": None,
+        "persisted": {"completed": False},
+    }
+
+
+def _bump_event(record: dict, name: str) -> None:
+    counts = record.setdefault("event_counts", {})
+    counts[name] = int(counts.get(name, 0)) + 1
+
+
+def _record_age_seconds(record: dict) -> float:
+    raw = record.get("updated_at") or record.get("created_at")
+    try:
+        ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _capture_id(session_id: str, summary: str) -> str:
+    digest = hashlib.sha256(f"{session_id}|{summary}".encode()).hexdigest()[:24]
+    return f"cvse-{digest}"
+
+
+def cmd_hook_stop(args: argparse.Namespace) -> int:
+    """Agent Stop hook: keep a local pending capture for reliable session-end persistence.
+
+    Stop fires when the agent finishes a turn and carries last_assistant_message, so
+    it is a reliable place to snapshot the final response even if SessionEnd never
+    runs (for example after an abrupt process termination). This hook performs no
+    network writes; SessionEnd/SessionStart flush the pending capture idempotently.
+    """
+    try:
+        data = _read_hook_stdin()
+        session_id = str(data.get("session_id") or "").strip()
+        if not session_id:
+            _log_hook_event("stop_ignored", reason="missing_session_id")
+            return 0
+        cwd = Path(
+            data.get("cwd")
+            or os.environ.get("DEVIN_PROJECT_DIR")
+            or os.getcwd()
+        )
+        record = _load_pending(session_id) or _new_pending_record(session_id, cwd)
+        record["cwd"] = str(cwd)
+        message = data.get("last_assistant_message") or data.get("last_message")
+        if isinstance(message, str) and message.strip():
+            record["last_assistant_message"] = _clip_redacted(
+                message, PENDING_LAST_MESSAGE_CHARS
+            )
+        transcript_path = data.get("transcript_path") or data.get("transcriptPath")
+        if transcript_path:
+            record["transcript_path"] = str(transcript_path)
+        record["stop_hook_active"] = bool(data.get("stop_hook_active"))
+        record["last_stop_at"] = _utcnow()
+        record["updated_at"] = _utcnow()
+        _bump_event(record, "stop")
+        _save_pending(record)
+        _log_hook_event(
+            "stop_recorded",
+            session_id=session_id,
+            cwd=str(cwd),
+            has_last_message=bool(record.get("last_assistant_message")),
+            transcript_path=record.get("transcript_path"),
+        )
+    except Exception as exc:  # hooks must never break the agent session
+        print(f"cv: stop hook failed: {exc}", file=sys.stderr)
+        _log_hook_event("stop_error", error=str(exc))
+    return 0
+
+
+def _build_session_capture(record: dict) -> dict | None:
+    capture = record.get("capture")
+    if isinstance(capture, dict) and capture.get("text"):
+        if not capture.get("capture_id"):
+            capture["capture_id"] = _capture_id(
+                str(record.get("session_id") or "unknown"), str(capture["text"])
+            )
+        return capture
+
+    session_id = str(record.get("session_id") or "").strip()
+    cwd = Path(record.get("cwd") or os.getcwd())
+    transcript_path = record.get("transcript_path")
+    if transcript_path:
+        try:
+            excerpt = session_excerpt(Path(str(transcript_path)).expanduser())
+            text = f"Session transcript tail:\n{excerpt}"
+            capture = {
+                "text": text,
+                "source": "transcript",
+                "session_id": session_id or None,
+                "capture_id": _capture_id(session_id or "unknown", text),
+                "chars": len(text),
+            }
+            record["capture"] = capture
+            return capture
+        except CvError:
+            pass
+
+    devin = devin_session_capture(
+        session_id or None,
+        cwd,
+        last_assistant_message=record.get("last_assistant_message"),
+    )
+    if devin:
+        text = str(devin["text"])
+        capture = {
+            "text": text,
+            "source": devin.get("source"),
+            "session_id": devin.get("session_id") or session_id or None,
+            "ended_at": devin.get("ended_at"),
+            "capture_id": _capture_id(session_id or str(devin.get("session_id") or "unknown"), text),
+            "chars": len(text),
+        }
+        record["capture"] = capture
+    return capture
+
+
+def _resolve_capture_target(record: dict, **request_opts) -> dict:
+    cwd = Path(record.get("cwd") or os.getcwd())
+    project, namespace_id = _hook_project_and_namespace(cwd, **request_opts)
+    return {
+        "project_id": project.get("id") if project else None,
+        "project_slug": project.get("slug") if project else None,
+        "project_name": project.get("name") if project else None,
+        "namespace_id": namespace_id,
+    }
+
+
+def _hook_request_opts(timeout: float, max_attempts: int) -> dict:
+    return {
+        "timeout": timeout,
+        "max_attempts": max_attempts,
+        "retry_backoff": HOOK_HTTP_RETRY_BACKOFF_SECONDS,
+    }
+
+
+def _post_session_memory(
+    *,
+    namespace_id: str,
+    capture: dict,
+    project_slug: str | None,
+    trigger: str,
+    timeout: float,
+    max_attempts: int,
+) -> dict:
+    tags = ["session-summary"]
+    if project_slug:
+        tags.append(project_slug)
+    metadata = {
+        "source": "cv-cli",
+        "kind": "session-end",
+        "capture_id": capture.get("capture_id"),
+        "session_id": capture.get("session_id"),
+        "trigger": trigger,
+    }
+    headers = subject_headers(
+        timeout=timeout,
+        max_attempts=max_attempts,
+        retry_backoff=HOOK_HTTP_RETRY_BACKOFF_SECONDS,
+    )
+    headers["Idempotency-Key"] = f"{capture.get('capture_id')}:memory"[:255]
+    return _post(
+        "/v1/memories",
+        {
+            "namespace_id": namespace_id,
+            "content": str(capture["text"])[:MEMORY_CONTENT_LIMIT],
+            "tags": tags,
+            "importance_score": 0.6,
+            "metadata": metadata,
+        },
+        headers=headers,
+        **_hook_request_opts(timeout, max_attempts),
+    )
+
+
+def _find_project_event_by_capture(
+    project_id: str, capture_id: str, *, timeout: float, max_attempts: int
+) -> dict | None:
+    offset = 0
+    for _ in range(5):
+        payload = _get(
+            f"/v1/projects/{project_id}/events?event_type=note_added&limit=100&offset={offset}",
+            **_hook_request_opts(timeout, max_attempts),
+        )
+        items = payload.get("items", []) if isinstance(payload, dict) else []
+        for event in items:
+            event_payload = event.get("payload") or {}
+            if event_payload.get("capture_id") == capture_id or event_payload.get(
+                "idempotency_key"
+            ) == capture_id:
+                return event
+        if not (isinstance(payload, dict) and payload.get("has_more")):
+            break
+        offset += len(items) or 100
+    return None
+
+
+def _post_project_event(
+    project_id: str,
+    *,
+    capture: dict,
+    trigger: str,
+    memory_id: str | None,
+    timeout: float,
+    max_attempts: int,
+) -> dict:
+    return _post(
+        f"/v1/projects/{project_id}/events",
+        {
+            "event_type": "note_added",
+            "summary": "Session ended; summary captured by cv session-end",
+            "payload": {
+                "source": "cv-cli",
+                "kind": "session-end",
+                "capture_id": capture.get("capture_id"),
+                "session_id": capture.get("session_id"),
+                "trigger": trigger,
+                "memory_id": memory_id,
+            },
+        },
+        **_hook_request_opts(timeout, max_attempts),
+    )
+
+
+def _persist_pending_capture(
+    record: dict,
+    *,
+    trigger: str,
+    timeout: float = HOOK_HTTP_TIMEOUT_SECONDS,
+    max_attempts: int = HOOK_HTTP_MAX_ATTEMPTS,
+) -> dict:
+    """Persist a pending capture idempotently; never raises to the hook caller."""
+    session_id = str(record.get("session_id") or "unknown")
+    record["attempts"] = int(record.get("attempts") or 0) + 1
+    persisted = record.setdefault("persisted", {"completed": False})
+    if persisted.get("completed"):
+        _log_hook_event(
+            "persist_skipped",
+            trigger=trigger,
+            session_id=session_id,
+            reason="already_completed",
+        )
+        return record
+
+    try:
+        capture = _build_session_capture(record)
+        if not capture:
+            record["status"] = "no_capture"
+            record["updated_at"] = _utcnow()
+            _save_pending(record)
+            _log_hook_event(
+                "persist_no_capture",
+                trigger=trigger,
+                session_id=session_id,
+                attempts=record["attempts"],
+            )
+            return record
+
+        if not record.get("target"):
+            try:
+                record["target"] = _resolve_capture_target(
+                    record, **_hook_request_opts(timeout, max_attempts)
+                )
+            except CvError as exc:
+                record["status"] = "waiting_for_target"
+                record["last_error"] = str(exc)
+                record["updated_at"] = _utcnow()
+                _save_pending(record)
+                _log_hook_event(
+                    "persist_waiting_for_target",
+                    trigger=trigger,
+                    session_id=session_id,
+                    error=str(exc),
+                )
+                return record
+        target = record.get("target") or {}
+        project_id = target.get("project_id")
+        namespace_id = target.get("namespace_id")
+        if not project_id and not namespace_id:
+            record["status"] = "waiting_for_target"
+            record["updated_at"] = _utcnow()
+            _save_pending(record)
+            _log_hook_event(
+                "persist_waiting_for_target",
+                trigger=trigger,
+                session_id=session_id,
+                reason="no_project_or_namespace",
+            )
+            return record
+
+        errors: list[str] = []
+        if namespace_id and not persisted.get("memory_id"):
+            try:
+                memory = _post_session_memory(
+                    namespace_id=namespace_id,
+                    capture=capture,
+                    project_slug=target.get("project_slug"),
+                    trigger=trigger,
+                    timeout=timeout,
+                    max_attempts=max_attempts,
+                )
+                persisted["memory_id"] = memory.get("id")
+                persisted["memory_deduplicated"] = bool(memory.get("deduplicated"))
+                persisted["memory_at"] = _utcnow()
+            except Exception as exc:
+                errors.append(f"memory: {exc}")
+                persisted["memory_error"] = str(exc)
+
+        if project_id and not persisted.get("event_id"):
+            try:
+                existing = _find_project_event_by_capture(
+                    project_id,
+                    str(capture.get("capture_id")),
+                    timeout=timeout,
+                    max_attempts=max_attempts,
+                )
+                if existing:
+                    persisted["event_id"] = existing.get("id")
+                    persisted["event_deduplicated"] = True
+                else:
+                    event = _post_project_event(
+                        project_id,
+                        capture=capture,
+                        trigger=trigger,
+                        memory_id=persisted.get("memory_id"),
+                        timeout=timeout,
+                        max_attempts=max_attempts,
+                    )
+                    persisted["event_id"] = event.get("id")
+            except Exception as exc:
+                errors.append(f"event: {exc}")
+                persisted["event_error"] = str(exc)
+
+        memory_ok = (not namespace_id) or bool(persisted.get("memory_id"))
+        event_ok = (not project_id) or bool(persisted.get("event_id"))
+        completed = memory_ok and event_ok and not errors
+        persisted["completed"] = completed
+        if completed:
+            persisted["completed_at"] = _utcnow()
+            record["status"] = "persisted"
+            record["last_error"] = None
+        else:
+            record["status"] = "partial" if (persisted.get("memory_id") or persisted.get("event_id")) else "failed"
+            record["last_error"] = "; ".join(errors) if errors else "incomplete"
+        record["updated_at"] = _utcnow()
+        _save_pending(record)
+        _log_hook_event(
+            "persist_succeeded" if completed else "persist_failed",
+            trigger=trigger,
+            session_id=session_id,
+            capture_id=capture.get("capture_id"),
+            source=capture.get("source"),
+            summary_chars=capture.get("chars"),
+            project_id=project_id,
+            namespace_id=namespace_id,
+            memory_id=persisted.get("memory_id"),
+            memory_deduplicated=persisted.get("memory_deduplicated"),
+            event_id=persisted.get("event_id"),
+            event_deduplicated=persisted.get("event_deduplicated"),
+            error=record.get("last_error"),
+            attempts=record["attempts"],
+        )
+        return record
+    except Exception as exc:
+        record["status"] = "error"
+        record["last_error"] = str(exc)
+        record["updated_at"] = _utcnow()
+        _save_pending(record)
+        _log_hook_event(
+            "persist_error",
+            trigger=trigger,
+            session_id=session_id,
+            error=str(exc),
+            attempts=record.get("attempts"),
+        )
+        return record
+
+
+def _flush_pending_captures(
+    *, current_session_id: str | None, current_cwd: Path
+) -> dict:
+    result = {"checked": 0, "persisted": 0, "failed": 0, "skipped": 0}
+    pending_dir = _pending_dir()
+    if not pending_dir.exists():
+        return result
+    records: list[dict] = []
+    for path in sorted(pending_dir.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        record = _load_pending(path.stem)
+        if record and not (record.get("persisted") or {}).get("completed"):
+            records.append(record)
+    deadline = time.monotonic() + PENDING_FLUSH_BUDGET_SECONDS
+    for record in records[:PENDING_FLUSH_MAX_RECORDS]:
+        sid = str(record.get("session_id") or "")
+        if sid and sid == current_session_id and not record.get("session_end"):
+            result["skipped"] += 1
+            continue
+        if not record.get("session_end") and _record_age_seconds(record) < _pending_min_age_seconds():
+            result["skipped"] += 1
+            continue
+        if time.monotonic() >= deadline:
+            result["skipped"] += 1
+            continue
+        result["checked"] += 1
+        try:
+            updated = _persist_pending_capture(
+                record,
+                trigger="session_start_flush",
+                timeout=SESSION_START_FLUSH_TIMEOUT_SECONDS,
+                max_attempts=SESSION_START_FLUSH_MAX_ATTEMPTS,
+            )
+        except Exception as exc:
+            result["failed"] += 1
+            _log_hook_event(
+                "pending_flush_record_error",
+                session_id=sid,
+                error=str(exc),
+            )
+            continue
+        if (updated.get("persisted") or {}).get("completed"):
+            result["persisted"] += 1
+        else:
+            result["failed"] += 1
+    _log_hook_event("pending_flush", current_session_id=current_session_id, **result)
+    return result
 
 
 def cmd_hook_session_start(args: argparse.Namespace) -> int:
@@ -591,45 +1541,109 @@ def cmd_hook_session_start(args: argparse.Namespace) -> int:
     """
     try:
         data = _read_hook_stdin()
-        cwd = Path(data.get("cwd") or os.getcwd())
+        cwd = Path(
+            data.get("cwd")
+            or os.environ.get("DEVIN_PROJECT_DIR")
+            or os.getcwd()
+        )
+        try:
+            _flush_pending_captures(
+                current_session_id=data.get("session_id"), current_cwd=cwd
+            )
+        except Exception as exc:
+            _log_hook_event("pending_flush_error", error=str(exc))
         params = ["memory_limit=8"]
         project = _resolve_project_for_dir(cwd)
         if project:
             params.append("project_ref=" + urllib.parse.quote(project["id"]))
-        payload = _get("/v1/session/briefing?" + "&".join(params))
-        sys.stdout.write(format_briefing(payload))
+        payload = _get(
+            "/v1/session/briefing?" + "&".join(params), headers=subject_headers()
+        )
+        briefing_text = format_briefing(payload)
+        if os.environ.get("DEVIN_PROJECT_DIR"):
+            # Devin CLI injects context via hookSpecificOutput.additionalContext;
+            # plain stdout is not added to the agent's context.
+            print(
+                json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": briefing_text,
+                        }
+                    }
+                )
+            )
+        else:
+            sys.stdout.write(briefing_text)
     except CvError as exc:
         print(f"cv: session-start hook skipped: {exc}", file=sys.stderr)
     return 0
 
 
 def cmd_hook_session_end(args: argparse.Namespace) -> int:
-    """Agent SessionEnd hook: persist a transcript-tail summary.
+    """Agent SessionEnd hook: persist a session summary idempotently.
 
-    Reads transcript_path/cwd from the hook JSON on stdin, resolves the
-    project from the git remote, stores a session-summary memory, and appends
-    a project event. Always exits 0.
+    Reads the hook JSON on stdin, snapshots the session into a durable pending
+    capture, then attempts an immediate idempotent memory + project-event write.
+    If the write fails (or SessionEnd never runs), the pending capture is
+    flushed by a later SessionStart/SessionEnd. Always exits 0.
     """
+    session_id = "unknown"
     try:
         data = _read_hook_stdin()
-        cwd = Path(data.get("cwd") or os.getcwd())
+        cwd = Path(
+            data.get("cwd")
+            or os.environ.get("DEVIN_PROJECT_DIR")
+            or os.getcwd()
+        )
         transcript = data.get("transcript_path")
-        project, namespace_id = _hook_project_and_namespace(cwd)
+        session_id = str(data.get("session_id") or "").strip()
+        if not session_id and os.environ.get("DEVIN_PROJECT_DIR"):
+            session_id = (_devin_latest_session_id(cwd) or "").strip()
+        session_id = session_id or "unknown"
 
+        record = _load_pending(session_id) or _new_pending_record(session_id, cwd)
+        record["cwd"] = str(cwd)
+        if transcript:
+            record["transcript_path"] = str(transcript)
+        record["session_end"] = {
+            "reason": data.get("reason"),
+            "at": _utcnow(),
+        }
+        record["updated_at"] = _utcnow()
+        _bump_event(record, "session_end")
         if args.summary:
-            summary = args.summary.strip()
-        elif transcript:
-            excerpt = session_excerpt(Path(transcript).expanduser())
-            summary = f"Session transcript tail:\n{excerpt}"
-        else:
-            print("cv: session-end hook: no transcript_path in hook payload", file=sys.stderr)
-            return 0
-
-        _store_session_summary(
-            project=project, namespace_id=namespace_id, summary=summary, as_json=False
+            text = args.summary.strip()
+            record["capture"] = {
+                "text": text,
+                "source": "explicit",
+                "session_id": session_id if session_id != "unknown" else None,
+                "capture_id": _capture_id(session_id, text),
+                "chars": len(text),
+            }
+        _save_pending(record)
+        _log_hook_event(
+            "session_end",
+            session_id=session_id,
+            reason=data.get("reason"),
+            cwd=str(cwd),
+            transcript_path=record.get("transcript_path"),
+        )
+        updated = _persist_pending_capture(record, trigger="session_end")
+        _log_hook_event(
+            "session_end_done",
+            session_id=session_id,
+            status=updated.get("status"),
+            memory_id=(updated.get("persisted") or {}).get("memory_id"),
+            event_id=(updated.get("persisted") or {}).get("event_id"),
+            error=updated.get("last_error"),
         )
     except CvError as exc:
         print(f"cv: session-end hook skipped: {exc}", file=sys.stderr)
+        _log_hook_event("session_end_error", session_id=session_id, error=str(exc))
+    except Exception as exc:
+        print(f"cv: session-end hook failed: {exc}", file=sys.stderr)
+        _log_hook_event("session_end_error", session_id=session_id, error=str(exc))
     return 0
 
 
@@ -693,9 +1707,11 @@ def main(argv: list[str] | None = None) -> int:
     hook_sub = p.add_subparsers(dest="hook_command", required=True)
     hs = hook_sub.add_parser("session-start", help="emit session briefing for context injection")
     hs.set_defaults(func=cmd_hook_session_start)
-    he = hook_sub.add_parser("session-end", help="persist transcript-tail summary")
+    he = hook_sub.add_parser("session-end", help="persist session summary idempotently")
     he.add_argument("--summary", help="explicit summary instead of transcript parsing")
     he.set_defaults(func=cmd_hook_session_end)
+    hp = hook_sub.add_parser("stop", help="record a local pending capture for session-end retry")
+    hp.set_defaults(func=cmd_hook_stop)
 
     args = parser.parse_args(argv)
     try:

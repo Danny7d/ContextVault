@@ -35,6 +35,8 @@ Credentials can also come from env vars, which override the config file:
 | `CONTEXTVAULT_SUBJECT_ID` | Subject identity for memory writes (default `cv-cli`) |
 | `CONTEXTVAULT_PROJECT_REF` | Force project resolution (skips git remote detection) |
 | `CONTEXTVAULT_NAMESPACE` | Fallback namespace (slug/name/UUID) for session-end when no project resolves |
+| `CONTEXTVAULT_STATE_DIR` | Override local hook state dir (default `~/.local/state/contextvault`) |
+| `CONTEXTVAULT_PENDING_MIN_AGE_SECONDS` | Min age before SessionStart flushes a Stop-only pending capture (default `60`) |
 
 All CLI agents sharing an API key's app write memories under the same
 `subject_id` (`cv-cli` by default) with `include_shared`, so memories are
@@ -51,7 +53,7 @@ visible across agents and across MCP developer-mode sessions.
 | `cv briefing [--project REF] [--query Q] [--limit N]` | One-call session context: project state + events + memories |
 | `cv remember "text" [--project REF\|--namespace NS] [--tag T]` | Store a memory (`-` reads stdin); server dedupes near-identical writes |
 | `cv session-end --transcript PATH\|--summary TEXT [--project REF]` | Store session summary memory + project event |
-| `cv hook session-start` / `cv hook session-end` | Agent-hook entry points; read hook JSON on stdin, auto-resolve project from git remote, always exit 0 |
+| `cv hook session-start` / `cv hook session-end` / `cv hook stop` | Agent-hook entry points; read hook JSON on stdin, auto-resolve project from git remote, always exit 0 |
 
 Every command accepts `--json` where machine-readable output helps.
 
@@ -71,10 +73,21 @@ Merge `integrations/claude-code/settings.snippet.json` into
 - **SessionStart** hook stdout is injected into the agent's context — the
   briefing appears before the agent does anything else.
 - **SessionEnd** hook receives `transcript_path` in its stdin JSON; `cv`
-  extracts the tail, stores a `session-summary` memory, and appends a
+  builds a structured summary (request, key results such as test output, and
+  the final response), stores a `session-summary` memory, and appends a
   `note_added` project event.
+- **Stop** hook performs no network writes; it only refreshes a local pending
+  capture under `CONTEXTVAULT_STATE_DIR` so a missed/failed SessionEnd can be
+  retried idempotently by the next SessionStart/SessionEnd.
 
-Both hooks resolve the project from the repo's git remote and degrade
+Hook diagnostics are appended to `$CONTEXTVAULT_STATE_DIR/hook-events.jsonl`
+(default `~/.local/state/contextvault/hook-events.jsonl`) with timestamps,
+session IDs, project/namespace resolution, extraction source, HTTP results,
+and failures. Pending captures live in `$CONTEXTVAULT_STATE_DIR/pending/` and
+carry a stable `capture_id` used for memory `Idempotency-Key` headers and
+project-event dedupe checks.
+
+All hooks resolve the project from the repo's git remote and degrade
 gracefully (stderr note, exit 0) when ContextVault is unreachable.
 
 ## Codex / generic agents

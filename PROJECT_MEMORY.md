@@ -1,10 +1,27 @@
 # ContextVault project handoff
 
-Updated: 2026-12-13 (agent-continuity initiative)
+Updated: 2026-12-19 (Devin SessionEnd reliability + extraction hardening)
 
-## Agent continuity initiative — implemented locally, NOT yet deployed
+## Agent continuity hardening (2026-12-19)
 
-Commits on `main` (local, unpushed): `e3de64b`, `24e2ed8`, `0496981`.
+- Verified the Dec 19 `rapid-swallow` e2e session was **not** persisted: no new `session-summary` memory and no `note_added` project event existed. Evidence points to SessionEnd never completing (Devin logs stop after transcript export); Devin does not persist hook stderr.
+- `cli/cv` now has durable hook diagnostics (`~/.local/state/contextvault/hook-events.jsonl` or `CONTEXTVAULT_STATE_DIR`), pending captures (`pending/*.json`), bounded hook HTTP timeouts/retries, and idempotent memory/event writes keyed by `capture_id` (`Idempotency-Key` + project-event precheck).
+- Devin summaries are structured (`Request` / `Key results` / `Final response`) and prefer the exported transcript JSON, then `sessions.db`, then Stop-hook `last_assistant_message`; secrets stay redacted. This fixes the old last-8-messages/1200-char excerpt that dropped `17 passed` and Phase 3 findings.
+- Added `cv hook stop` (local pending snapshot only) and registered `Stop` in `~/.claude/settings.json` + `integrations/claude-code/settings.snippet.json`; SessionStart flushes stale pending captures. Docs updated in `docs/agent-integrations.md`.
+- Tests: `backend/tests/test_cv_cli.py` — 22 passed (run with a throwaway `/tmp` venv because this checkout has no project venv). Real-session confirmation still requires a new Devin session to fire SessionStart/Stop/SessionEnd.
+
+## Database migrated Render Postgres → Neon (2026-12-14)
+
+- Prod DB now on **Neon** (AWS US West 2): `ep-winter-shape-bf88jhrn.c-5.us-west-2.aws.neon.tech/neondb`, user `neondb_owner`. Render `DATABASE_URL` updated to `postgresql+psycopg://…?sslmode=require` (direct endpoint, NOT pooler). Old Render Postgres expires on its own ~30-day free-tier limit; safe rollback = revert env var.
+- Migration method: schema via `alembic upgrade head`, data via per-table `psql \copy` (Render PG is v18 — local pg_dump v16 incompatible; used `postgres:18` Docker image / psql COPY). All 18 tables verified row-count equal; 39 memories + embeddings intact.
+- Render service branch switched `mcp-api-key-auth` → **`main`**; deployed `50db0a4`. Verified live: `/health` db ok, 12 MCP tools incl. `session_briefing`, `get_or_create_project`, vector search working.
+- `projects.external_ref` set to `https://github.com/Danny7d/ContextVault` on prod project `b6081938-…` (slug `contextvault`) so agent hooks resolve it.
+- `.env.render` is gitignored (`.env.*` rule) — secrets were never committed. `.migration/` (dump script w/ credentials) also gitignored.
+- `mcp-api-key-auth` branch still exists on origin; safe to delete.
+
+## Agent continuity initiative — DEPLOYED on main
+
+Commits on `main` (pushed, deployed as `50db0a4`): `e3de64b`, `24e2ed8`, `0496981`, `dcf7342`, `50db0a4`.
 
 **Stage 1 — backend primitives (24e2ed8):**
 - `projects.slug` + `projects.external_ref` (migration `e5a1c8f3b2d7`, unique per app); `POST /v1/projects/ensure` get-or-create by external_ref→slug→name; `GET /v1/projects/{id}` resolution accepts any of UUID/slug/external_ref/name via `project_ref`.
@@ -70,3 +87,9 @@ Build automatic, selective chat memory saving and session resumption:
 ## ContextVault write issue
 
 The attempted `create_memory` call for the `AI agents api key` namespace returned `Namespace is not authorized`. The screenshot showed Read, Write, and Delete selected for `AGENT-MEMORY`, but the page also showed a `Save permissions` button. Confirm the permission changes were saved and that the connected MCP credential belongs to this agent, then retry the ContextVault write. No handoff memory has yet been stored in ContextVault; this file is the local handoff.
+
+## Agent continuity update (2026-12-17)
+
+- `cv hook session-end` now captures Devin sessions: the Devin payload has no `transcript_path`, so the tail is rebuilt from `~/.local/share/devin/cli/sessions.db` (`message_nodes`, read-only) with `~/.local/share/devin/cli/transcripts/<session>.json` as fallback. The cwd-based session guess only runs when `DEVIN_PROJECT_DIR` is set (real hook context). Pasted `cv_live_…`/`Bearer …` secrets are redacted before storage. Claude Code JSONL path unchanged. Tests: `backend/tests/test_cv_cli.py` — 14 passed.
+- `~/.config/contextvault/config.json` now holds the customer-mode "Cursor" key (`cv_live_487e75e6…`); `cv doctor` passes and session-start briefing/hooks work. `/mcp` still needs a developer-mode key — customer keys cannot call project tools by design.
+- `.devin/mcp_config.local.json` is a placeholder pending an owner-created developer-mode key for agent "Devin" (dashboard MCP-mode selector or new key). Old `cv_live_9eb0eef8…` key is revoked.
