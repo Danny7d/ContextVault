@@ -528,6 +528,7 @@ def test_session_start_flushes_pending_captures(monkeypatch, tmp_path):
         return record
 
     monkeypatch.setattr(cv, "_persist_pending_capture", fake_persist)
+    monkeypatch.setattr(cv, "_wait_for_server_ready", lambda **kw: True)
     _pending_capture_record("s-old", cwd=tmp_path)
     result = cv._flush_pending_captures(
         current_session_id="s-new", current_cwd=tmp_path
@@ -535,13 +536,13 @@ def test_session_start_flushes_pending_captures(monkeypatch, tmp_path):
     assert result["persisted"] == 1
     assert seen == ["session_start_flush"]
 
-    flush_calls = []
+    flush_spawns = []
     monkeypatch.setattr(
         cv,
-        "_flush_pending_captures",
-        lambda **kwargs: flush_calls.append(kwargs) or {},
+        "_spawn_detached_flush",
+        lambda **kw: flush_spawns.append(kw) or True,
     )
-    monkeypatch.setattr(cv, "_resolve_project_for_dir", lambda cwd: None)
+    monkeypatch.setattr(cv, "_resolve_project_for_dir", lambda cwd, **kw: None)
     monkeypatch.setattr(cv, "subject_headers", lambda **kwargs: {})
     monkeypatch.setattr(
         cv,
@@ -559,7 +560,138 @@ def test_session_start_flushes_pending_captures(monkeypatch, tmp_path):
         ),
     )
     assert cv.cmd_hook_session_start(argparse.Namespace()) == 0
-    assert flush_calls[0]["current_session_id"] == "s-new"
+    # SessionStart must not flush inline: it spawns the detached worker.
+    assert flush_spawns and flush_spawns[0]["session_id"] == "s-new"
+
+
+def test_resolve_project_for_dir_only_swallows_not_found(monkeypatch):
+    monkeypatch.setattr(cv, "detect_project_ref", lambda cwd: "https://github.com/o/r")
+
+    def not_found(ref, **kw):
+        raise cv.CvNotFoundError("project not found or not readable")
+
+    monkeypatch.setattr(cv, "resolve_project", not_found)
+    assert cv._resolve_project_for_dir(Path("/tmp")) is None
+
+    def unreachable(ref, **kw):
+        raise cv.CvError("cannot reach https://cv.test: timed out")
+
+    monkeypatch.setattr(cv, "resolve_project", unreachable)
+    with pytest.raises(cv.CvError, match="cannot reach"):
+        cv._resolve_project_for_dir(Path("/tmp"))
+
+
+def test_persist_transient_target_error_stays_retryable(monkeypatch, tmp_path):
+    _pending_capture_record("s-transient", cwd=tmp_path)
+    record = json.loads(cv._pending_path("s-transient").read_text())
+
+    def unreachable(rec, **kw):
+        raise cv.CvError("cannot reach https://cv.test: timed out")
+
+    monkeypatch.setattr(cv, "_resolve_capture_target", unreachable)
+    updated = cv._persist_pending_capture(record, trigger="test")
+    assert updated["status"] == "error"
+    assert updated["persisted"]["completed"] is False
+    assert "persist_error" in _hook_log_events()
+    assert "persist_waiting_for_target" not in _hook_log_events()
+
+    def not_found(rec, **kw):
+        raise cv.CvNotFoundError("project not found or not readable")
+
+    monkeypatch.setattr(cv, "_resolve_capture_target", not_found)
+    parked = cv._persist_pending_capture(updated, trigger="test")
+    assert parked["status"] == "waiting_for_target"
+
+
+def test_persist_re_resolves_empty_cached_target(monkeypatch, tmp_path):
+    """A target cached as all-None (e.g. from a cold-start misresolution)
+    must be resolved again on the next flush."""
+    _pending_capture_record("s-re_resolve", cwd=tmp_path)
+    record = json.loads(cv._pending_path("s-re_resolve").read_text())
+    record["target"] = {
+        "project_id": None,
+        "project_slug": None,
+        "project_name": None,
+        "namespace_id": None,
+    }
+    resolve_calls = []
+
+    def fake_resolve(rec, **kw):
+        resolve_calls.append(rec["session_id"])
+        return {
+            "project_id": "p1",
+            "project_slug": "demo",
+            "project_name": "Demo",
+            "namespace_id": "ns1",
+        }
+
+    _stub_hook_target(monkeypatch)
+    monkeypatch.setattr(cv, "_resolve_capture_target", fake_resolve)
+    calls = _fake_hook_http(monkeypatch)
+    updated = cv._persist_pending_capture(record, trigger="test")
+    assert resolve_calls == ["s-re_resolve"]
+    assert updated["persisted"]["completed"] is True
+    assert updated["persisted"]["memory_id"] == "mem-1"
+    assert len([c for c in calls["post"] if c["path"] == "/v1/memories"]) == 1
+
+
+def test_wait_for_server_ready_retries_until_healthy(monkeypatch):
+    calls = {"n": 0}
+
+    def fake_get(path, **kw):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise cv.CvError("cannot reach: timed out")
+        assert path == "/health"
+        return {"status": "ok", "database": "ok"}
+
+    monkeypatch.setattr(cv, "_get", fake_get)
+    monkeypatch.setattr(cv.time, "sleep", lambda s: None)
+    assert cv._wait_for_server_ready(budget_seconds=30, poll_seconds=0.01) is True
+    assert calls["n"] == 3
+    assert "server_ready" in _hook_log_events()
+
+
+def test_wait_for_server_ready_times_out(monkeypatch):
+    def down(*a, **kw):
+        raise cv.CvError("cannot reach: connection refused")
+
+    monkeypatch.setattr(cv, "_get", down)
+    monkeypatch.setattr(cv.time, "sleep", lambda s: None)
+    assert cv._wait_for_server_ready(budget_seconds=0.05, poll_seconds=0.01) is False
+    assert "server_ready_timeout" in _hook_log_events()
+
+
+def test_hook_session_start_detaches_flush_and_fails_open(
+    monkeypatch, tmp_path, capsys
+):
+    spawns = []
+    monkeypatch.setattr(
+        cv,
+        "_spawn_detached_flush",
+        lambda **kw: spawns.append(kw) or True,
+    )
+
+    def no_inline_flush(**kw):
+        raise AssertionError("session-start must not flush inline")
+
+    monkeypatch.setattr(cv, "_flush_pending_captures", no_inline_flush)
+    monkeypatch.setattr(cv, "detect_project_ref", lambda cwd: None)
+    monkeypatch.setattr(cv, "subject_headers", lambda **kw: {"X-Subject-Token": "t"})
+    monkeypatch.setattr(
+        cv, "_get", lambda *a, **k: (_ for _ in ()).throw(cv.CvError("down"))
+    )
+    monkeypatch.delenv("DEVIN_PROJECT_DIR", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(json.dumps({"session_id": "s-x", "cwd": str(tmp_path)})),
+    )
+    assert cv.cmd_hook_session_start(argparse.Namespace()) == 0
+    assert spawns and spawns[0]["session_id"] == "s-x"
+    out = capsys.readouterr().out
+    assert "cv warning: stored context unavailable" in out
+    assert "briefing_unavailable" in _hook_log_events()
 
 
 def test_ref_variants_cover_git_suffix():

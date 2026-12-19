@@ -60,10 +60,19 @@ DEFAULT_PENDING_MIN_AGE_SECONDS = 60
 MEMORY_LOOKUP_MAX_PAGES = 5
 MEMORY_CONFLICT_MAX_ATTEMPTS = 3
 MEMORY_CONFLICT_MAX_SLEEP_SECONDS = 2.0
+SESSION_START_BRIEFING_TIMEOUT_SECONDS = 5.0
+SESSION_START_BRIEFING_MAX_ATTEMPTS = 1
+SERVER_READY_WAIT_SECONDS = 90.0
+SERVER_READY_POLL_SECONDS = 2.0
+SERVER_READY_TIMEOUT_SECONDS = 10.0
 
 
 class CvError(Exception):
     pass
+
+
+class CvNotFoundError(CvError):
+    """Definitive 'server answered, resource absent' — safe to park as waiting."""
 
 
 class CvHttpError(CvError):
@@ -235,7 +244,7 @@ def _find_namespace(ref: str, **request_opts) -> dict:
     for ns in list_namespaces(**request_opts):
         if ref in {ns["id"].lower(), ns.get("slug", "").lower(), ns["name"].lower()}:
             return ns
-    raise CvError(f"namespace not found or not permitted: {ref}")
+    raise CvNotFoundError(f"namespace not found or not permitted: {ref}")
 
 
 def _normalize_ref(ref: str) -> str:
@@ -271,7 +280,7 @@ def resolve_project(ref: str, **request_opts) -> dict:
             }
             if needle in candidates:
                 return project
-    raise CvError(f"project not found or not readable: {ref}")
+    raise CvNotFoundError(f"project not found or not readable: {ref}")
 
 
 def _git_remote_url(cwd: Path) -> str | None:
@@ -315,7 +324,7 @@ def _resolve_project_for_dir(cwd: Path, **request_opts) -> dict | None:
         return None
     try:
         return resolve_project(ref, **request_opts)
-    except CvError:
+    except CvNotFoundError:
         return None
 
 
@@ -1634,12 +1643,17 @@ def _persist_pending_capture(
             )
             return record
 
-        if not record.get("target"):
+        cached_target = record.get("target") or {}
+        target_resolved = bool(
+            cached_target.get("project_id") or cached_target.get("namespace_id")
+        )
+        if not target_resolved:
             try:
                 record["target"] = _resolve_capture_target(
                     record, **_hook_request_opts(timeout, max_attempts)
                 )
-            except CvError as exc:
+            except CvNotFoundError as exc:
+                # Definitive server answer: park until a later flush.
                 record["status"] = "waiting_for_target"
                 record["last_error"] = str(exc)
                 record["updated_at"] = _utcnow()
@@ -1651,6 +1665,8 @@ def _persist_pending_capture(
                     error=str(exc),
                 )
                 return record
+            # Transient CvError (timeout, conn reset, 5xx) falls through to
+            # the outer handler: status "error" keeps the record retryable.
         target = record.get("target") or {}
         project_id = target.get("project_id")
         namespace_id = target.get("namespace_id")
@@ -1762,8 +1778,60 @@ def _persist_pending_capture(
         return record
 
 
+def _server_ready_budget() -> float:
+    try:
+        return float(
+            os.environ.get("CONTEXTVAULT_SERVER_READY_SECONDS")
+            or SERVER_READY_WAIT_SECONDS
+        )
+    except ValueError:
+        return SERVER_READY_WAIT_SECONDS
+
+
+def _wait_for_server_ready(
+    *, budget_seconds: float | None = None, poll_seconds: float | None = None
+) -> bool:
+    """Poll GET /health so a sleeping (e.g. Render free-tier) API can wake up.
+
+    Returns True once the server answers healthy; False after the budget.
+    Never raises — callers decide whether to proceed anyway.
+    """
+    budget = _server_ready_budget() if budget_seconds is None else budget_seconds
+    poll = SERVER_READY_POLL_SECONDS if poll_seconds is None else poll_seconds
+    deadline = time.monotonic() + budget
+    attempts = 0
+    last_error: str | None = None
+    while True:
+        attempts += 1
+        try:
+            # Any HTTP response means the API woke up; /health only returns
+            # 200 when the DB check passes (503 raises CvHttpError instead).
+            _get(
+                "/health",
+                timeout=SERVER_READY_TIMEOUT_SECONDS,
+                max_attempts=1,
+                retry_backoff=(),
+            )
+            _log_hook_event("server_ready", attempts=attempts)
+            return True
+        except CvError as exc:
+            last_error = str(exc)
+        if time.monotonic() + poll > deadline:
+            break
+        time.sleep(poll)
+    _log_hook_event(
+        "server_ready_timeout", attempts=attempts, budget_seconds=budget,
+        error=last_error,
+    )
+    return False
+
+
 def _flush_pending_captures(
-    *, current_session_id: str | None, current_cwd: Path
+    *,
+    current_session_id: str | None,
+    current_cwd: Path,
+    timeout: float = SESSION_START_FLUSH_TIMEOUT_SECONDS,
+    max_attempts: int = SESSION_START_FLUSH_MAX_ATTEMPTS,
 ) -> dict:
     result = {"checked": 0, "persisted": 0, "failed": 0, "skipped": 0}
     pending_dir = _pending_dir()
@@ -1774,6 +1842,9 @@ def _flush_pending_captures(
         record = _load_pending(path.stem)
         if record and not (record.get("persisted") or {}).get("completed"):
             records.append(record)
+    if records:
+        # Give a cold-starting API up to ~90s to wake before flushing.
+        _wait_for_server_ready()
     deadline = time.monotonic() + PENDING_FLUSH_BUDGET_SECONDS
     for record in records[:PENDING_FLUSH_MAX_RECORDS]:
         sid = str(record.get("session_id") or "")
@@ -1791,8 +1862,8 @@ def _flush_pending_captures(
             updated = _persist_pending_capture(
                 record,
                 trigger="session_start_flush",
-                timeout=SESSION_START_FLUSH_TIMEOUT_SECONDS,
-                max_attempts=SESSION_START_FLUSH_MAX_ATTEMPTS,
+                timeout=timeout,
+                max_attempts=max_attempts,
             )
         except Exception as exc:
             result["failed"] += 1
@@ -1810,12 +1881,21 @@ def _flush_pending_captures(
     return result
 
 
+def _session_start_request_opts() -> dict:
+    return {
+        "timeout": SESSION_START_BRIEFING_TIMEOUT_SECONDS,
+        "max_attempts": SESSION_START_BRIEFING_MAX_ATTEMPTS,
+        "retry_backoff": (),
+    }
+
+
 def cmd_hook_session_start(args: argparse.Namespace) -> int:
     """Agent SessionStart hook: inject a compact briefing into the session.
 
     Reads the hook JSON on stdin, resolves the project from the git remote,
-    and prints the briefing to stdout. Always exits 0 — a ContextVault outage
-    must never block the agent session.
+    and prints the briefing to stdout. Pending-capture flushing runs in a
+    detached process and the briefing fetch uses a short timeout, so a
+    ContextVault outage or cold start never blocks the agent session.
     """
     try:
         data = _read_hook_stdin()
@@ -1824,20 +1904,35 @@ def cmd_hook_session_start(args: argparse.Namespace) -> int:
             or os.environ.get("DEVIN_PROJECT_DIR")
             or os.getcwd()
         )
-        try:
-            _flush_pending_captures(
-                current_session_id=data.get("session_id"), current_cwd=cwd
+        if not _spawn_detached_flush(
+            session_id=data.get("session_id"), cwd=str(cwd)
+        ):
+            _log_hook_event(
+                "flush_spawn_failed", session_id=data.get("session_id")
             )
-        except Exception as exc:
-            _log_hook_event("pending_flush_error", error=str(exc))
+        opts = _session_start_request_opts()
+        try:
+            project = _resolve_project_for_dir(cwd, **opts)
+        except CvError as exc:
+            _log_hook_event("project_resolve_failed", error=str(exc))
+            project = None
         params = ["memory_limit=8"]
-        project = _resolve_project_for_dir(cwd)
         if project:
             params.append("project_ref=" + urllib.parse.quote(project["id"]))
-        payload = _get(
-            "/v1/session/briefing?" + "&".join(params), headers=subject_headers()
-        )
-        briefing_text = format_briefing(payload)
+        try:
+            payload = _get(
+                "/v1/session/briefing?" + "&".join(params),
+                headers=subject_headers(**opts),
+                **opts,
+            )
+            briefing_text = format_briefing(payload)
+        except CvError as exc:
+            _log_hook_event("briefing_unavailable", error=str(exc))
+            briefing_text = (
+                "# ContextVault briefing\n"
+                "cv warning: stored context unavailable "
+                f"({exc}); continuing without it.\n"
+            )
         if os.environ.get("DEVIN_PROJECT_DIR"):
             # Devin CLI injects context via hookSpecificOutput.additionalContext;
             # plain stdout is not added to the agent's context.
@@ -1855,6 +1950,50 @@ def cmd_hook_session_start(args: argparse.Namespace) -> int:
             sys.stdout.write(briefing_text)
     except CvError as exc:
         print(f"cv: session-start hook skipped: {exc}", file=sys.stderr)
+    return 0
+
+
+def _spawn_detached_flush(session_id: str | None, cwd: str) -> bool:
+    """Spawn `cv hook flush-pending` detached so SessionStart never blocks."""
+    try:
+        subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "hook",
+                "flush-pending",
+                "--session-id",
+                session_id or "",
+                "--cwd",
+                cwd,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except OSError as exc:
+        _log_hook_event(
+            "flush_spawn_failed", session_id=session_id, error=str(exc)
+        )
+        return False
+
+
+def cmd_hook_flush_pending(args: argparse.Namespace) -> int:
+    """Detached worker: flush pending captures with a full cold-start budget."""
+    try:
+        result = _flush_pending_captures(
+            current_session_id=args.session_id or None,
+            current_cwd=Path(args.cwd),
+            timeout=HOOK_HTTP_TIMEOUT_SECONDS,
+            max_attempts=HOOK_HTTP_MAX_ATTEMPTS,
+        )
+        _log_hook_event("flush_pending_done", **result)
+    except Exception as exc:  # hooks must never break the agent session
+        print(f"cv: flush-pending failed: {exc}", file=sys.stderr)
+        _log_hook_event("flush_pending_error", error=str(exc))
     return 0
 
 
@@ -1889,6 +2028,8 @@ def _run_session_end_persist(session_id: str) -> dict | None:
     if record is None:
         _log_hook_event("session_end_done", session_id=session_id, status="no_record")
         return None
+    if not (record.get("persisted") or {}).get("completed"):
+        _wait_for_server_ready()
     updated = _persist_pending_capture(record, trigger="session_end")
     _log_hook_event(
         "session_end_done",
@@ -2041,6 +2182,12 @@ def main(argv: list[str] | None = None) -> int:
     he.set_defaults(func=cmd_hook_session_end)
     hp = hook_sub.add_parser("stop", help="record a local pending capture for session-end retry")
     hp.set_defaults(func=cmd_hook_stop)
+    hf = hook_sub.add_parser(
+        "flush-pending", help="detached worker: flush pending captures"
+    )
+    hf.add_argument("--session-id", default="")
+    hf.add_argument("--cwd", default=".")
+    hf.set_defaults(func=cmd_hook_flush_pending)
     hc = hook_sub.add_parser(
         "persist-capture", help="detached worker: persist a pending capture"
     )
