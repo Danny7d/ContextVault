@@ -43,11 +43,14 @@ DEVIN_CLI_DIR = Path.home() / ".local" / "share" / "devin" / "cli"
 DEVIN_TRANSCRIPTS_DIR = DEVIN_CLI_DIR / "transcripts"
 DEVIN_SESSIONS_DB = DEVIN_CLI_DIR / "sessions.db"
 DEVIN_SESSION_ROW_LIMIT = 1200
-SESSION_SUMMARY_MAX_CHARS = 24000
-SESSION_REQUEST_CHARS = 1500
-SESSION_FINAL_MESSAGE_CHARS = 12000
-SESSION_KEY_RESULT_LIMIT = 14
-SESSION_KEY_RESULT_CHARS = 500
+SESSION_SUMMARY_MAX_CHARS = 3000
+SESSION_HANDOFF_CHARS = 1200
+SESSION_REQUEST_CHARS = 300
+SESSION_FINAL_MESSAGE_CHARS = 2000
+SESSION_KEY_RESULT_LIMIT = 5
+SESSION_KEY_RESULT_CHARS = 200
+PENDING_COMPLETED_RETENTION_SECONDS = 7 * 24 * 60 * 60
+STORED_SESSION_SUMMARY_MAX_CHARS = 1500
 PENDING_LAST_MESSAGE_CHARS = 20000
 HOOK_HTTP_TIMEOUT_SECONDS = 12
 HOOK_HTTP_MAX_ATTEMPTS = 2
@@ -453,7 +456,7 @@ def cmd_briefing(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
         return 0
-    sys.stdout.write(format_briefing(payload))
+    sys.stdout.write(format_briefing(payload, all_namespaces=args.all_namespaces))
     return 0
 
 
@@ -472,18 +475,15 @@ _STORED_CONTROL_RE = re.compile(
 _STORED_HEADER_SPACE_RE = re.compile(r"\s+")
 
 
-def _sanitize_stored_text(text) -> str:
+def _sanitize_stored_text(text, max_chars: int = STORED_MEMORY_MAX_CHARS) -> str:
     """Make stored text safe to embed inside a STORED MEMORY block."""
     cleaned = _STORED_CONTROL_RE.sub("", str(text))
     cleaned = _STORED_DELIMITER_RE.sub(
         lambda m: f"{m.group(1).upper()}-STORED-MEMORY", cleaned
     )
-    if len(cleaned) > STORED_MEMORY_MAX_CHARS:
-        omitted = len(cleaned) - STORED_MEMORY_MAX_CHARS
-        cleaned = (
-            cleaned[:STORED_MEMORY_MAX_CHARS]
-            + f"\n[... truncated {omitted} chars ...]"
-        )
+    if len(cleaned) > max_chars:
+        omitted = len(cleaned) - max_chars
+        cleaned = cleaned[:max_chars] + f"\n[... truncated {omitted} chars ...]"
     return cleaned
 
 
@@ -493,19 +493,20 @@ def _stored_header_value(value) -> str:
     return cleaned[:120]
 
 
-def _stored_block(mem_id, created, source, body) -> list[str]:
+def _stored_block(mem_id, created, source, body, max_chars: int = STORED_MEMORY_MAX_CHARS) -> list[str]:
     return [
         f"{STORED_BEGIN} id={_stored_header_value(mem_id)} "
         f"created={_stored_header_value(created)} "
         f"source={_stored_header_value(source)}",
-        _sanitize_stored_text(body),
+        _sanitize_stored_text(body, max_chars=max_chars),
         STORED_END,
     ]
 
 
-def format_briefing(payload: dict) -> str:
+def format_briefing(payload: dict, *, all_namespaces: bool = False) -> str:
     lines: list[str] = []
     stored: list[str] = []
+    hide_memories = False
     project_ctx = payload.get("project")
     if project_ctx:
         project = project_ctx.get("project", {})
@@ -561,18 +562,38 @@ def format_briefing(payload: dict) -> str:
             )
     else:
         lines.append("# ContextVault briefing")
-        lines.append("no project resolved; showing memories across readable namespaces")
+        if all_namespaces:
+            lines.append(
+                "WARNING: no project resolved — listing memories across ALL "
+                "readable namespaces (--all-namespaces confirmed)."
+            )
+        else:
+            lines.append(
+                "WARNING: no project resolved — cross-namespace memories are "
+                "HIDDEN. Re-run with --project REF or --all-namespaces to "
+                "include them."
+            )
+            hide_memories = True
 
-    memories = (payload.get("memories") or {}).get("items") or []
+    memories = [] if hide_memories else (
+        (payload.get("memories") or {}).get("items") or []
+    )
     memory_blocks: list[str] = []
     for mem in memories:
-        tags = ",".join(mem.get("tags") or [])
-        suffix = f" [{tags}]" if tags else ""
+        tags = mem.get("tags") or []
+        tag_suffix = ",".join(tags)
+        suffix = f" [{tag_suffix}]" if tag_suffix else ""
+        cap = (
+            STORED_SESSION_SUMMARY_MAX_CHARS
+            if "session-summary" in tags
+            else STORED_MEMORY_MAX_CHARS
+        )
         memory_blocks += _stored_block(
             mem.get("id") or mem.get("memory_id"),
             mem.get("created_at"),
             mem.get("subject_id") or "memory",
             f"{mem.get('content', '')}{suffix}",
+            max_chars=cap,
         )
 
     if stored or memory_blocks:
@@ -772,6 +793,45 @@ def _clip_redacted(text: str, limit: int) -> str:
     return redacted[:limit].rstrip() + "…"
 
 
+def _clip_redacted_tail(text: str, limit: int) -> str:
+    """Clip keeping the END — conclusions and next steps come last."""
+    redacted = _redact_secrets(text)
+    if len(redacted) <= limit:
+        return redacted
+    return "…" + redacted[-limit:].lstrip()
+
+
+def _format_ended_at(value) -> str | None:
+    if not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    except (TypeError, ValueError):
+        return str(value)[:16] or None
+
+
+_HANDOFF_SECTION_RE = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?handoff[ \t]*(?::[^\n]*)?$"
+)
+
+
+def _split_handoff_section(text: str) -> tuple[str | None, str]:
+    """Split a trailing 'Handoff:' section out of a final message.
+
+    Returns (handoff_section_or_None, remaining_text). The section runs from
+    its heading line to the end of the message.
+    """
+    if not text:
+        return None, text
+    match = _HANDOFF_SECTION_RE.search(text)
+    if not match:
+        return None, text
+    return text[match.start():].strip(), text[: match.start()].strip()
+
+
 _OUTCOME_SKIP_PREFIXES = (
     "output from command",
     "<file-view",
@@ -814,13 +874,33 @@ def _outcome_score(line: str) -> int:
     return 0
 
 
+def _is_noise_key_result(line: str) -> bool:
+    """Drop key-result lines that carry no information: bare pass counts,
+    'Exit code' lines, lone 'Traceback' lines, and separator rules."""
+    s = re.sub(r"^(?:[-*•]\s+)+", "", line.strip()).strip("=").strip()
+    if not s:
+        return True
+    if re.fullmatch(r"[-–—_\s=~]+", s):
+        return True
+    if re.match(r"(?i)^traceback\b", s):
+        return True
+    if re.match(r"(?i)^exit code:\s*\d+", s):
+        return True
+    # "28 passed in 0.16s", "1 failed, 43 passed in 0.25s", "22 passed, 2 warnings"
+    if re.fullmatch(r"[\d,\s]+(passed|failed)\b.*", s, re.IGNORECASE):
+        return True
+    return False
+
+
 def _outcome_lines(texts: list[str]) -> list[str]:
     seen: set[str] = set()
     candidates: list[tuple[int, str]] = []
     for text in texts:
         for raw in str(text).splitlines():
-            line = raw.strip()
+            line = re.sub(r"^(?:[-*•]\s+)+", "", raw.strip()).strip()
             if not line or len(line) > 300:
+                continue
+            if _is_noise_key_result(line):
                 continue
             lowered = line.lower()
             if lowered.startswith(_OUTCOME_SKIP_PREFIXES) or _OUTCOME_SKIP_RE.search(line):
@@ -854,20 +934,73 @@ def _compose_session_summary(
     request: str | None,
     final_message: str | None,
     key_results: list[str],
+    ended_at=None,
 ) -> str:
-    parts = [f"Session summary — Devin session {session_id} ({source})"]
-    if request:
-        parts.append("Request:\n" + _clip_redacted(request, SESSION_REQUEST_CHARS))
-    if key_results:
-        parts.append("Key results:\n" + "\n".join(f"- {line}" for line in key_results))
-    if final_message:
-        parts.append(
-            "Final response:\n"
-            + _clip_redacted(final_message, SESSION_FINAL_MESSAGE_CHARS)
+    """Compact handoff-ordered summary, ~SESSION_SUMMARY_MAX_CHARS total.
+
+    Order: Handoff (verbatim section, if the agent wrote one), Final response
+    (END kept when clipped — conclusions come last), Request (<=300 chars),
+    then at most SESSION_KEY_RESULT_LIMIT key results.
+    """
+    header = f"Session summary — Devin session {session_id} ({source}"
+    ended = _format_ended_at(ended_at)
+    if ended:
+        header += f", ended {ended}"
+    header += ")"
+
+    handoff, final_body = (
+        _split_handoff_section(final_message)
+        if final_message
+        else (None, final_message)
+    )
+
+    handoff_block = (
+        _clip_redacted_tail(handoff, SESSION_HANDOFF_CHARS) if handoff else None
+    )
+    request_block = (
+        "Request:\n" + _clip_redacted(request, SESSION_REQUEST_CHARS)
+        if request
+        else None
+    )
+    kr_lines = list(key_results or [])[:SESSION_KEY_RESULT_LIMIT]
+    kr_block = (
+        "Key results:\n" + "\n".join(f"- {line}" for line in kr_lines)
+        if kr_lines
+        else None
+    )
+
+    # Final response gets whatever budget remains after the higher-priority
+    # tail sections (request, key results); floor keeps a usable ending.
+    fixed_len = len(header) + 2
+    if handoff_block:
+        fixed_len += len(handoff_block) + 2
+    if request_block:
+        fixed_len += len(request_block) + 2
+    if kr_block:
+        fixed_len += len(kr_block) + 2
+    final_budget = (
+        SESSION_SUMMARY_MAX_CHARS
+        - fixed_len
+        - len("Final response:\n")
+        - 8
+    )
+    final_limit = max(160, min(SESSION_FINAL_MESSAGE_CHARS, final_budget))
+    if final_body:
+        final_block = (
+            "Final response:\n" + _clip_redacted_tail(final_body, final_limit)
         )
     else:
-        parts.append("Final response:\n(none captured)")
-    summary = _redact_secrets("\n\n".join(parts))
+        final_block = "Final response:\n(none captured)"
+
+    ordered = [header]
+    if handoff_block:
+        ordered.append(handoff_block)
+    ordered.append(final_block)
+    if request_block:
+        ordered.append(request_block)
+    if kr_block:
+        ordered.append(kr_block)
+    summary = _redact_secrets("\n\n".join(ordered))
     return summary[:SESSION_SUMMARY_MAX_CHARS]
 
 
@@ -953,6 +1086,7 @@ def _devin_summary_from_transcript(
         request=request,
         final_message=final_message,
         key_results=key_results,
+        ended_at=ended_at,
     )
     return {
         "text": summary,
@@ -1002,6 +1136,14 @@ def _devin_summary_from_db(
     except sqlite3.Error:
         return None
     try:
+        ended_row = conn.execute(
+            "select last_activity_at from sessions where id = ?",
+            (session_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        ended_row = None
+    ended_at = str(ended_row[0]) if ended_row and ended_row[0] else None
+    try:
         request = _devin_first_user_text(conn, session_id)
         rows = conn.execute(
             "select chat_message from message_nodes "
@@ -1038,11 +1180,13 @@ def _devin_summary_from_db(
         request=request,
         final_message=final_message,
         key_results=key_results,
+        ended_at=ended_at,
     )
     return {
         "text": summary,
         "source": "devin-db",
         "session_id": session_id,
+        "ended_at": ended_at,
         "chars": len(summary),
     }
 
@@ -1177,6 +1321,71 @@ def cmd_session_end(args: argparse.Namespace) -> int:
         project=project, namespace_id=namespace_id, summary=summary, as_json=args.json
     )
     return 0
+
+
+def cmd_handoff(args: argparse.Namespace) -> int:
+    """Agent-independent handoff capture: store a summary + project event.
+
+    Goes through the same idempotent, redacted pending-capture persist path
+    as session hooks: lookup-by-capture_id before every POST, Idempotency-Key
+    on the memory write, and event dedup — so re-running with identical text
+    never duplicates records. If persistence cannot complete (e.g. no
+    project/namespace resolves), the pending record stays on disk and a later
+    SessionStart flush retries it.
+    """
+    if args.file:
+        if args.file == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(args.file).expanduser().read_text()
+    else:
+        text = args.text or ""
+    text = text.strip()
+    if not text:
+        raise CvError("handoff needs text or --file PATH ('-' for stdin)")
+
+    agent = (args.agent or "manual").strip() or "manual"
+    redacted = _redact_secrets(text)
+    # Stable per (agent, content): identical handoffs dedup server-side.
+    digest = hashlib.sha256(f"{agent}|{redacted}".encode()).hexdigest()[:12]
+    session_id = f"handoff-{agent}-{digest}"
+    record = _new_pending_record(session_id, Path.cwd())
+    record["capture"] = {
+        "text": redacted,
+        "source": f"handoff:{agent}",
+        "kind": "handoff",
+        "agent": agent,
+        "session_id": session_id,
+        "event_summary": "Handoff captured by cv handoff",
+        "capture_id": _capture_id(session_id, redacted),
+        "chars": len(redacted),
+    }
+    updated = _persist_pending_capture(
+        record, trigger="handoff", timeout=30.0, max_attempts=2
+    )
+    persisted = updated.get("persisted") or {}
+    result = {
+        "status": updated.get("status"),
+        "session_id": session_id,
+        "capture_id": (updated.get("capture") or {}).get("capture_id"),
+        "memory_id": persisted.get("memory_id"),
+        "event_id": persisted.get("event_id"),
+        "error": updated.get("last_error"),
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif persisted.get("completed"):
+        print(
+            f"handoff stored memory={persisted.get('memory_id')} "
+            f"event={persisted.get('event_id')}"
+        )
+    else:
+        print(
+            f"cv: handoff not persisted yet (status={updated.get('status')}); "
+            "pending record kept for a later flush",
+            file=sys.stderr,
+        )
+    return 0 if persisted.get("completed") else 1
 
 
 def _hook_project_and_namespace(cwd: Path, **request_opts) -> tuple[dict | None, str | None]:
@@ -1444,10 +1653,12 @@ def _post_session_memory(
         tags.append(project_slug)
     metadata = {
         "source": "cv-cli",
-        "kind": "session-end",
+        "kind": capture.get("kind") or "session-end",
         "capture_id": capture.get("capture_id"),
         "session_id": capture.get("session_id"),
     }
+    if capture.get("agent"):
+        metadata["agent"] = capture["agent"]
     headers = subject_headers(
         timeout=timeout,
         max_attempts=max_attempts,
@@ -1596,13 +1807,15 @@ def _post_project_event(
         f"/v1/projects/{project_id}/events",
         {
             "event_type": "note_added",
-            "summary": "Session ended; summary captured by cv session-end",
+            "summary": capture.get("event_summary")
+            or "Session ended; summary captured by cv session-end",
             "payload": {
                 "source": "cv-cli",
-                "kind": "session-end",
+                "kind": capture.get("kind") or "session-end",
                 "capture_id": capture.get("capture_id"),
                 "session_id": capture.get("session_id"),
                 "memory_id": memory_id,
+                **({"agent": capture["agent"]} if capture.get("agent") else {}),
             },
         },
         **_hook_request_opts(timeout, max_attempts),
@@ -1826,6 +2039,51 @@ def _wait_for_server_ready(
     return False
 
 
+def _pending_completed_age_seconds(record: dict, path: Path) -> float:
+    raw = (record.get("persisted") or {}).get("completed_at") or record.get(
+        "updated_at"
+    )
+    try:
+        ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - ts).total_seconds()
+    except (TypeError, ValueError):
+        try:
+            return time.time() - path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+
+def _prune_completed_pending(pending_dir: Path) -> int:
+    """Delete pending records completed longer than the retention window.
+
+    Only records with persisted.completed=true are eligible; pending, error,
+    partial, and waiting records are never touched.
+    """
+    removed = 0
+    for path in pending_dir.glob("*.json"):
+        record = _load_pending(path.stem)
+        if not record or not (record.get("persisted") or {}).get("completed"):
+            continue
+        if _pending_completed_age_seconds(record, path) < (
+            PENDING_COMPLETED_RETENTION_SECONDS
+        ):
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    if removed:
+        _log_hook_event(
+            "pending_pruned",
+            removed=removed,
+            retention_seconds=PENDING_COMPLETED_RETENTION_SECONDS,
+        )
+    return removed
+
+
 def _flush_pending_captures(
     *,
     current_session_id: str | None,
@@ -1837,6 +2095,7 @@ def _flush_pending_captures(
     pending_dir = _pending_dir()
     if not pending_dir.exists():
         return result
+    _prune_completed_pending(pending_dir)
     records: list[dict] = []
     for path in sorted(pending_dir.glob("*.json"), key=lambda p: p.stat().st_mtime):
         record = _load_pending(path.stem)
@@ -1925,7 +2184,12 @@ def cmd_hook_session_start(args: argparse.Namespace) -> int:
                 headers=subject_headers(**opts),
                 **opts,
             )
-            briefing_text = format_briefing(payload)
+            briefing_text = format_briefing(
+                payload,
+                all_namespaces=bool(
+                    os.environ.get("CONTEXTVAULT_BRIEFING_ALL_NAMESPACES")
+                ),
+            )
         except CvError as exc:
             _log_hook_event("briefing_unavailable", error=str(exc))
             briefing_text = (
@@ -2152,6 +2416,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--project", help="project UUID, external_ref, slug, or name")
     p.add_argument("--query", "-q", help="rank memories by query instead of recency")
     p.add_argument("--limit", type=int, default=8)
+    p.add_argument(
+        "--all-namespaces",
+        action="store_true",
+        help="confirm listing memories across all readable namespaces when no project resolves",
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_briefing)
 
@@ -2164,6 +2433,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--metadata", help="JSON object string")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_remember)
+
+    p = sub.add_parser(
+        "handoff",
+        help="store a handoff summary + project event (idempotent, redacted)",
+    )
+    p.add_argument("text", nargs="?", help="handoff text")
+    p.add_argument("--file", help="read handoff text from PATH ('-' for stdin)")
+    p.add_argument("--agent", default="manual", help="agent label for metadata")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_handoff)
 
     p = sub.add_parser("session-end", help="capture session tail as a memory + project event")
     p.add_argument("--transcript", help="path to agent transcript JSONL")

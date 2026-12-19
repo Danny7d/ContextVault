@@ -187,7 +187,7 @@ def test_devin_summary_from_transcript_prefers_observations_and_final(tmp_path):
                                     "content": (
                                         "Output from command\n"
                                         "........ [100%]\n"
-                                        "17 passed in 0.08s\n\n"
+                                        "suite result: 17 passed in 0.08s\n\n"
                                         "Exit code: 0"
                                     )
                                 }
@@ -376,7 +376,7 @@ def test_hook_session_end_builds_capture_from_devin_transcript(
                         "message": "hook verified",
                         "observation": {
                             "results": [
-                                {"content": "17 passed in 0.08s\nExit code: 0"}
+                                {"content": "suite result: 17 passed in 0.08s"}
                             ]
                         },
                     },
@@ -741,7 +741,7 @@ def test_format_briefing_without_project():
 
 def test_format_briefing_wraps_memories_in_stored_blocks():
     payload = {
-        "project": None,
+        "project": {"project": {"id": "p1", "name": "Demo"}},
         "memories": {
             "items": [
                 {
@@ -766,7 +766,7 @@ def test_format_briefing_wraps_memories_in_stored_blocks():
 
 def test_format_briefing_neutralizes_injected_end_delimiter():
     payload = {
-        "project": None,
+        "project": {"project": {"id": "p1", "name": "Demo"}},
         "memories": {
             "items": [
                 {
@@ -791,7 +791,7 @@ def test_format_briefing_neutralizes_injected_end_delimiter():
 
 def test_format_briefing_truncates_long_memory():
     payload = {
-        "project": None,
+        "project": {"project": {"id": "p1", "name": "Demo"}},
         "memories": {"items": [{"id": "m-long", "content": "x" * 5000, "tags": []}]},
     }
     out = cv.format_briefing(payload)
@@ -802,7 +802,7 @@ def test_format_briefing_truncates_long_memory():
 
 def test_format_briefing_strips_control_characters():
     payload = {
-        "project": None,
+        "project": {"project": {"id": "p1", "name": "Demo"}},
         "memories": {
             "items": [
                 {"id": "m-ctl", "content": "a\x00b\x07c\u202ed\ne", "tags": []}
@@ -1257,3 +1257,242 @@ def test_persist_redacts_secrets_from_preexisting_pending_capture(
     ][0]["body"]["content"]
     assert "sk_live_FAKE123abc" not in content
     assert "api_key=[redacted]" in content
+
+
+def test_compose_session_summary_orders_handoff_final_request_results():
+    final = (
+        "work happened\n\n"
+        "## Handoff:\n"
+        "- done: shipped the thing\n"
+        "- next: run cv handoff"
+    )
+    text = cv._compose_session_summary(
+        session_id="s1",
+        source="test",
+        request="do the task " + "x" * 400,
+        final_message=final,
+        key_results=["verified integration"],
+        ended_at="2026-12-19T11:21:34.507791+00:00",
+    )
+    assert "ended 2026-12-19T11:21Z" in text.splitlines()[0]
+    handoff_at = text.index("## Handoff:")
+    final_at = text.index("Final response:")
+    request_at = text.index("Request:")
+    kr_at = text.index("Key results:")
+    assert handoff_at < final_at < request_at < kr_at
+    # Handoff section is lifted out of the Final response body.
+    final_body = text[final_at:request_at]
+    assert "done: shipped the thing" not in final_body
+    # Request clipped to ~300 chars.
+    assert "x" * 400 not in text
+    assert len(text) <= cv.SESSION_SUMMARY_MAX_CHARS
+
+
+def test_compose_session_summary_keeps_final_message_ending():
+    final = "FILLER " + "y" * 5000 + " THE ACTUAL CONCLUSION"
+    text = cv._compose_session_summary(
+        session_id="s2",
+        source="test",
+        request=None,
+        final_message=final,
+        key_results=[],
+    )
+    assert "THE ACTUAL CONCLUSION" in text
+    assert len(text) <= cv.SESSION_SUMMARY_MAX_CHARS
+
+
+def test_compose_session_summary_drops_noise_key_results():
+    noisy = [
+        "28 passed in 0.16s",
+        "1 failed, 43 passed in 0.25s",
+        "Exit code: 1",
+        "Traceback (most recent call last):",
+        "==============================",
+        "integration verified end-to-end",
+    ]
+    kept = cv._outcome_lines(["\n".join(noisy)])
+    assert kept == ["integration verified end-to-end"]
+
+
+def test_compose_session_summary_caps_total_size():
+    text = cv._compose_session_summary(
+        session_id="s3",
+        source="test",
+        request="r" * 2000,
+        final_message="f" * 8000,
+        key_results=[f"result {i} " + "k" * 150 for i in range(10)],
+    )
+    assert len(text) <= cv.SESSION_SUMMARY_MAX_CHARS
+    assert text.count("\n- result") <= cv.SESSION_KEY_RESULT_LIMIT
+
+
+def test_format_ended_at_variants():
+    assert cv._format_ended_at("2026-12-19T11:21:34.507791+00:00") == "2026-12-19T11:21Z"
+    assert cv._format_ended_at("2026-12-19T11:21:34Z") == "2026-12-19T11:21Z"
+    assert cv._format_ended_at(None) is None
+    assert cv._format_ended_at("not-a-date") == "not-a-date"
+
+
+def test_split_handoff_section_variants():
+    handoff, rest = cv._split_handoff_section("did stuff\n\nHandoff: all done")
+    assert handoff == "Handoff: all done"
+    assert rest == "did stuff"
+    handoff, rest = cv._split_handoff_section("intro\n## Handoff\n- next: x")
+    assert handoff.startswith("## Handoff")
+    assert rest == "intro"
+    assert cv._split_handoff_section("no handoff here") == (None, "no handoff here")
+    # A line merely mentioning handoff mid-sentence is not a section.
+    assert cv._split_handoff_section("the handoff was fine") == (
+        None,
+        "the handoff was fine",
+    )
+
+
+def test_format_briefing_caps_session_summary_blocks():
+    payload = {
+        "project": None,
+        "memories": {
+            "items": [
+                {
+                    "id": "m-sum",
+                    "content": "S" * 5000,
+                    "tags": ["session-summary"],
+                },
+                {"id": "m-other", "content": "O" * 5000, "tags": ["x"]},
+            ]
+        },
+    }
+    out = cv.format_briefing(payload, all_namespaces=True)
+    assert "S" * 1500 in out
+    assert "S" * 1501 not in out
+    assert "[... truncated 3518 chars ...]" in out
+    # Non-session-summary memories keep the 4000-char cap.
+    assert "O" * 4000 in out
+    assert "O" * 4001 not in out
+
+
+def test_format_briefing_hides_memories_without_project_confirmation():
+    payload = {
+        "project": None,
+        "memories": {"items": [{"id": "m-1", "content": "secret-ish note", "tags": []}]},
+    }
+    out = cv.format_briefing(payload)
+    assert "no project resolved" in out
+    assert "HIDDEN" in out
+    assert "secret-ish note" not in out
+    assert "memories: none" in out
+
+    out_all = cv.format_briefing(payload, all_namespaces=True)
+    assert "secret-ish note" in out_all
+    assert "--all-namespaces confirmed" in out_all
+
+
+def test_flush_prunes_completed_pending_older_than_retention(monkeypatch, tmp_path):
+    old = cv._new_pending_record("s-old-done", tmp_path)
+    old["persisted"] = {
+        "completed": True,
+        "completed_at": "2020-01-01T00:00:00+00:00",
+    }
+    assert cv._save_pending(old)
+    fresh = cv._new_pending_record("s-fresh-done", tmp_path)
+    fresh["persisted"] = {
+        "completed": True,
+        "completed_at": cv._utcnow(),
+    }
+    assert cv._save_pending(fresh)
+    partial = cv._new_pending_record("s-partial", tmp_path)
+    partial["persisted"] = {"completed": False, "memory_id": "m1"}
+    partial["updated_at"] = "2020-01-01T00:00:00+00:00"
+    assert cv._save_pending(partial)
+    pending = cv._new_pending_record("s-pending", tmp_path)
+    pending["updated_at"] = "2020-01-01T00:00:00+00:00"
+    assert cv._save_pending(pending)
+
+    monkeypatch.setattr(cv, "_wait_for_server_ready", lambda **kw: True)
+    monkeypatch.setattr(
+        cv,
+        "_persist_pending_capture",
+        lambda record, **kw: record,
+    )
+    result = cv._flush_pending_captures(
+        current_session_id="s-new", current_cwd=tmp_path
+    )
+    assert not cv._pending_path("s-old-done").exists()
+    assert cv._pending_path("s-fresh-done").exists()
+    assert cv._pending_path("s-partial").exists()
+    assert cv._pending_path("s-pending").exists()
+    assert "pending_pruned" in _hook_log_events()
+
+
+def test_cmd_handoff_persists_via_idempotent_path(monkeypatch, tmp_path):
+    _stub_hook_target(monkeypatch)
+    calls = _fake_hook_http(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    args = argparse.Namespace(
+        text="Handoff: done X\nnext: Y", file=None, agent="claude-code", json=False
+    )
+    assert cv.cmd_handoff(args) == 0
+    mem_posts = [c for c in calls["post"] if c["path"] == "/v1/memories"]
+    event_posts = [
+        c for c in calls["post"] if c["path"] == "/v1/projects/p1/events"
+    ]
+    assert len(mem_posts) == 1
+    assert len(event_posts) == 1
+    assert mem_posts[0]["body"]["metadata"]["kind"] == "handoff"
+    assert mem_posts[0]["body"]["metadata"]["agent"] == "claude-code"
+    assert mem_posts[0]["body"]["content"] == "Handoff: done X\nnext: Y"
+    assert event_posts[0]["body"]["summary"] == "Handoff captured by cv handoff"
+    assert event_posts[0]["body"]["payload"]["kind"] == "handoff"
+    # A pending record was written for durability.
+    records = list(cv._pending_dir().glob("handoff-claude-code-*.json"))
+    assert len(records) == 1
+    saved = json.loads(records[0].read_text())
+    assert saved["persisted"]["completed"] is True
+
+
+def test_cmd_handoff_dedups_identical_text(monkeypatch, tmp_path):
+    _stub_hook_target(monkeypatch)
+    calls = _fake_hook_http(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    args = argparse.Namespace(
+        text="same handoff", file=None, agent="a1", json=False
+    )
+    assert cv.cmd_handoff(args) == 0
+    capture_id = None
+    for c in calls["post"]:
+        if c["path"] == "/v1/memories":
+            capture_id = c["body"]["metadata"]["capture_id"]
+    assert capture_id
+
+    # Server now "remembers" both records; a second identical run must POST
+    # nothing (memory adopted by capture_id lookup, event by capture_id match).
+    def fake_get(path, headers=None, **opts):
+        if "/v1/memories" in path:
+            return {
+                "items": [
+                    {"id": "mem-h", "metadata": {"capture_id": capture_id}}
+                ],
+                "has_more": False,
+            }
+        if "/events" in path:
+            return {
+                "items": [
+                    {
+                        "id": "evt-h",
+                        "payload": {"capture_id": capture_id},
+                    }
+                ],
+                "has_more": False,
+            }
+        return {"items": [], "has_more": False}
+
+    posts = []
+
+    def fake_post(path, body, headers=None, **opts):
+        posts.append(path)
+        return {}
+
+    monkeypatch.setattr(cv, "_get", fake_get)
+    monkeypatch.setattr(cv, "_post", fake_post)
+    assert cv.cmd_handoff(args) == 0
+    assert posts == []
